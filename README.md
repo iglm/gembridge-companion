@@ -81,7 +81,7 @@ each entry has `command`, `args`, `env`, and optionally `cwd`):
 If you installed it with `pip` instead, use
 `"command": "gembridge-companion"` and drop the `--from …` arguments.
 
-Keep it in **Direct** mode (20 tools is small) and the tools appear to
+Keep it in **Direct** mode (23 tools is small) and the tools appear to
 cloud clients as `workflow-companion__workflow_mission_create`, etc.
 **Catalog** mode (`mcp_hub_search` + `mcp_hub_call`) also works.
 
@@ -129,6 +129,9 @@ root, and context selection skips secret-looking filenames (`.env*`,
 | `workflow_claims_validate` | ✓ | Claims CSV validation: verified/unverified counts, corrupt rows, numeric claims missing unit/base/condition |
 | `workflow_evidence_pack` | ✓ | sha256 + sanity checks (JSON status, CSV rows, word counts) for the exact files a verifier must audit |
 | `workflow_prompt_render` | ✓ | Next chapter-batch prompt rendered with the live tool names, so prompts never go stale |
+| `workflow_link_integrity_check` | ✓ | Plain-text domains that are not clickable and broken relative links |
+| `workflow_doi_syntax_check` | ✓ | DOI syntax validation in text, no network resolution |
+| `workflow_decimal_locale_guard` | ✓ | Mixed decimal comma/point in one document, a silent dose hazard |
 
 ## Example flow
 
