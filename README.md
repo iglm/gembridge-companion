@@ -1,0 +1,187 @@
+# gembridge-companion
+
+A standalone **stdio MCP companion server** that adds a workflow-continuity
+layer next to [GemBridge](https://github.com/mingzi206-gh/GemBridge):
+a mission queue with enforced state transitions and mandatory verification
+evidence, a blocker inbox, and context tools (budgeted context selection,
+checkpoint diff/rollback, session resume, CSV profiling).
+
+It is an **independent companion, not a fork and not part of GemBridge**.
+GemBridge is the work of [mingzi206-gh](https://github.com/mingzi206-gh);
+this project is not affiliated with, sponsored by, or endorsed by its
+author. You attach this server to GemBridge through its **Local MCP Hub**,
+the same way you would attach any other local stdio MCP server — GemBridge
+itself is not modified.
+
+- Zero third-party dependencies (Python 3.11+ standard library only).
+- No secrets are read, stored, or required.
+- State is a single JSON file in a directory you choose.
+
+## Why
+
+Long agent sessions lose track of *what state each piece of work is in*,
+*what evidence proves it is done*, and *what is blocked on whom*. This
+companion makes those three things mechanical instead of conversational:
+
+- **Enforced transitions** — a mission moves
+  `preparing → ready → in-progress → in-verification → done`
+  (with `blocked` reachable from any active state). Illegal jumps are
+  rejected, and `done` is terminal; reopening creates a new linked mission
+  instead of mutating history.
+- **Mandatory evidence** — submitting for verification requires a
+  structured result (`diff`, `tests`, `risks`, `next_step`). No evidence,
+  no transition.
+- **Producer ≠ verifier** — completing a mission requires a `verifier`
+  different from the mission owner, plus passing mechanical verification.
+  Nobody approves their own work.
+- **Coded blockers** — a mission cannot become `blocked` without
+  `reason`, `unblocked_by`, and `advances_while_blocked`. The blocker
+  inbox then shows every blocked mission, oldest first, with who unblocks
+  it and what still advances meanwhile.
+
+## Install
+
+Not on PyPI (yet) — install from GitHub:
+
+```bash
+# Run without installing (uv)
+uvx --from git+https://github.com/iglm/gembridge-companion.git gembridge-companion --help
+
+# Or install persistently
+pip install git+https://github.com/iglm/gembridge-companion.git
+gembridge-companion --help
+```
+
+## Connect it to GemBridge's Local MCP Hub
+
+GemBridge aggregates local stdio MCP servers behind its `/mcp` endpoint.
+In the GemBridge console (`http://127.0.0.1:8787/ui`) go to
+**MCP Hub → + Add manually → Paste JSON / JSONC** and paste an
+`mcpServers` object (the standard stdio server shape GemBridge imports:
+each entry has `command`, `args`, `env`, and optionally `cwd`):
+
+```json
+{
+  "mcpServers": {
+    "workflow-companion": {
+      "command": "uvx",
+      "args": [
+        "--from", "git+https://github.com/iglm/gembridge-companion.git",
+        "gembridge-companion",
+        "--workspace", "/path/to/your/code"
+      ],
+      "env": {
+        "GEMBRIDGE_COMPANION_HOME": "/path/to/your/code/.gembridge-companion"
+      }
+    }
+  }
+}
+```
+
+If you installed it with `pip` instead, use
+`"command": "gembridge-companion"` and drop the `--from …` arguments.
+
+Keep it in **Direct** mode (14 tools is small) and the tools appear to
+cloud clients as `workflow-companion__workflow_mission_create`, etc.
+**Catalog** mode (`mcp_hub_search` + `mcp_hub_call`) also works.
+
+The same `mcpServers` JSON works in other MCP clients that import stdio
+servers (Claude Desktop/Code, Cursor, VS Code, …), and the server can be
+run standalone for testing:
+
+```bash
+gembridge-companion --state-dir ~/.gembridge-companion --workspace /path/to/your/code
+# speaks newline-delimited JSON-RPC 2.0 (MCP) on stdin/stdout
+```
+
+### Configuration
+
+| Setting | Flag | Environment | Default |
+| :--- | :--- | :--- | :--- |
+| State directory (persisted `queue.json`) | `--state-dir` | `GEMBRIDGE_COMPANION_HOME` | `~/.gembridge-companion` |
+| Workspace root (confines context/checkpoint/CSV tools) | `--workspace` | `GEMBRIDGE_COMPANION_WORKSPACE` | current directory |
+
+Context, checkpoint, and CSV tools refuse paths outside the workspace
+root, and context selection skips secret-looking filenames (`.env*`,
+`*.pem`, `*.key`, `*credentials*`, `*secret*`, …).
+
+## Tools
+
+| Tool | Read-only | Purpose |
+| :--- | :---: | :--- |
+| `workflow_mission_templates` | ✓ | List generic templates (refactor, review, bugfix, migration, onboarding, release) with required parameters and verification checks |
+| `workflow_mission_create` | | Create a `ready` mission from a template (`template` + `parameters`) or manually (`title` + `objective`); `owner` is the producer |
+| `workflow_mission_list` | ✓ | Missions filtered by `batch_id`/`status`, with per-batch counts and mechanical-verification issues |
+| `workflow_mission_next` | | Next `ready` mission; `claim: true` also moves it to `in-progress` |
+| `workflow_mission_transition` | | Generic state-machine transition with the guards above |
+| `workflow_mission_submit_verification` | | `in-progress → in-verification`; structured `result` evidence is mandatory |
+| `workflow_mission_complete` | | `in-verification → done`; `verifier` must differ from the producer |
+| `workflow_blocker_inbox` | ✓ | All blocked missions, oldest first (`format: "markdown"` for a brief) |
+| `workflow_session_resume` | ✓ | Resume cards + opening brief from the persisted queue |
+| `workflow_context_select` | ✓ | Workspace files relevant to a query, within an estimated token budget |
+| `workflow_checkpoint_create` | | Snapshot files (sha256 manifest) before editing |
+| `workflow_checkpoint_diff` | ✓ | Unified diff between a checkpoint and current files |
+| `workflow_checkpoint_rollback` | | Restore a checkpoint (current state is snapshotted first, so rollback is reversible) |
+| `workflow_csv_profile` | ✓ | CSV row/column profile with per-column empty/numeric stats |
+
+## Example flow
+
+```jsonc
+// 1. Create work from a generic template
+workflow_mission_create {
+  "mission_id": "M1", "batch_id": "sprint-1", "template": "fix-bug",
+  "parameters": {"bug_ref": "#42", "area": "auth"}, "owner": "agent-a"
+}
+// 2. Claim the next ready mission
+workflow_mission_next {"batch_id": "sprint-1", "claim": true}
+// 3. Blocked? Say who unblocks it and what still advances
+workflow_mission_transition {
+  "mission_id": "M1", "batch_id": "sprint-1", "target_status": "blocked",
+  "blocker": {"reason": "waiting on upstream API key",
+              "unblocked_by": "upstream team",
+              "advances_while_blocked": ["write regression test"]}
+}
+// …or submit with evidence, then a *different* verifier completes it
+workflow_mission_submit_verification {
+  "mission_id": "M1", "batch_id": "sprint-1",
+  "result": {"diff": ["src/auth.py: null check"],
+             "tests": ["unittest: 12 passed"],
+             "risks": ["none known"], "next_step": "ship it"}
+}
+workflow_mission_complete {
+  "mission_id": "M1", "batch_id": "sprint-1", "verifier": "agent-b"
+}
+// Any time: what is stuck, and where did we leave off?
+workflow_blocker_inbox {"format": "markdown"}
+workflow_session_resume {}
+```
+
+## Relationship to GemBridge
+
+This layer was first proposed as a contribution to GemBridge itself in
+[mingzi206-gh/GemBridge#3](https://github.com/mingzi206-gh/GemBridge/pull/3).
+The maintainer liked the mission queue and blocker inbox but could not
+merge a whole branch that was not wired into GemBridge's `/mcp`, `/v1/*`,
+`/ui`, and packaging, and suggested exactly this shape instead: an
+independent stdio MCP companion connected through the Local MCP Hub.
+This repository is that companion. Small, focused pieces may still be
+proposed upstream separately after an RFC; until then, everything here
+works without touching GemBridge.
+
+## Development
+
+```bash
+pip install -e .
+python -m unittest discover -s tests -v
+```
+
+Layout: `src/gembridge_companion/` contains `mission_queue/`
+(state machine + generic templates), `blocker_inbox/`, `context_tools/`
+(selector, checkpoint diff/rollback, session resume, CSV), and
+`server.py` (the stdio MCP transport + tool layer).
+
+## License
+
+[MIT](LICENSE). GemBridge is MIT-licensed by mingzi206-gh; this companion
+is an independent MIT-licensed project and is not affiliated with
+GemBridge or its author.
