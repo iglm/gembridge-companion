@@ -27,6 +27,7 @@ from .context_tools import (build_resume_cards, create_checkpoint,
                             render_selection_markdown, rollback,
                             select_context)
 from .mission_queue import BatchQueue, MissionItem, MissionStatus
+from .batch_tools import claims_validate, evidence_pack, prompt_render
 from .quality_tools import claim_ledger_audit, csv_schema_validate, privacy_guard
 from .mission_queue.templates_generic import get_generic_templates, list_templates
 
@@ -269,6 +270,23 @@ class Companion:
         return claim_ledger_audit(self._workspace_path(str(args["path"])),
                                   self._workspace_path(str(args["ledger_path"])))
 
+    # -- batch tools: claims, evidence, prompt (tanda 2) ------------------
+    def workflow_claims_validate(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        return claims_validate(self._workspace_path(str(args["path"])))
+
+    def workflow_evidence_pack(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        paths = [self._workspace_path(str(x)) for x in (args.get("paths") or [])]
+        return evidence_pack(paths, str(args.get("mission_id") or ""))
+
+    def workflow_prompt_render(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        return prompt_render(
+            [t["name"] for t in TOOLS], str(args["chapter_path"]),
+            str(args.get("book_title") or ""), str(args.get("chapter_title") or ""),
+            str(args.get("verifier") or "verifier"),
+            str(args.get("output_dir") or "mision-tanda"),
+            str(args.get("author") or ""),
+            str(args.get("tool_prefix") or "workflow__"))
+
 
 def _schema(properties: Dict[str, Any], required: Optional[list] = None) -> Dict[str, Any]:
     return {"type": "object", "properties": properties,
@@ -357,6 +375,18 @@ TOOLS: list[Dict[str, Any]] = [
     {"name": "workflow_claim_ledger_audit", "readOnly": True,
      "description": "Find numbers with units in a text that have no matching value in the claims ledger CSV.",
      "inputSchema": _schema({"path": _STR, "ledger_path": _STR}, ["path", "ledger_path"])},
+    {"name": "workflow_claims_validate", "readOnly": True,
+     "description": "Validate a claims CSV (afirmacion,valor,unidad,base,condicion,fuente_en_workspace,estado,observacion): counts verified/unverified, flags corrupt rows, verified-without-source and numeric claims missing unit/base/condition.",
+     "inputSchema": _schema({"path": _STR}, ["path"])},
+    {"name": "workflow_evidence_pack", "readOnly": True,
+     "description": "Hash (sha256) and sanity-check the exact evidence files a verifier must audit: JSON validity/status, CSV rows/columns, word counts, missing files.",
+     "inputSchema": _schema({"paths": _STR_LIST, "mission_id": _STR}, ["paths"])},
+    {"name": "workflow_prompt_render", "readOnly": True,
+     "description": "Render the next chapter-batch prompt with the live tool names from this registry, so prompts never go stale.",
+     "inputSchema": _schema({"chapter_path": _STR, "book_title": _STR,
+                             "chapter_title": _STR, "verifier": _STR,
+                             "output_dir": _STR, "author": _STR,
+                             "tool_prefix": _STR}, ["chapter_path"])},
 ]
 
 
