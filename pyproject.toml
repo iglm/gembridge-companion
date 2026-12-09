@@ -1,0 +1,30 @@
+[build-system]
+requires = ["setuptools>=68"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "gembridge-companion"
+version = "0.1.0"
+description = "Standalone stdio MCP companion for GemBridge: mission queue with enforced transitions and mandatory verification evidence, blocker inbox, and context tools. Zero dependencies."
+readme = "README.md"
+requires-python = ">=3.11"
+license = { text = "MIT" }
+authors = [{ name = "Lucas Mateo Tabares Franco" }]
+keywords = ["mcp", "gembridge", "mission-queue", "workflow", "blocker-inbox", "context"]
+classifiers = [
+    "License :: OSI Approved :: MIT License",
+    "Programming Language :: Python :: 3",
+    "Programming Language :: Python :: 3.11",
+    "Programming Language :: Python :: 3.12",
+]
+dependencies = []
+
+[project.urls]
+Homepage = "https://github.com/iglm/gembridge-companion"
+Repository = "https://github.com/iglm/gembridge-companion"
+
+[project.scripts]
+gembridge-companion = "gembridge_companion.server:main"
+
+[tool.setuptools.packages.find]
+where = ["src"]
