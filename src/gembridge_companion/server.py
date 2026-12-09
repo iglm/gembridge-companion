@@ -29,6 +29,7 @@ from .context_tools import (build_resume_cards, create_checkpoint,
 from .mission_queue import BatchQueue, MissionItem, MissionStatus
 from .batch_tools import claims_validate, evidence_pack, prompt_render
 from .quality_tools import claim_ledger_audit, csv_schema_validate, privacy_guard
+from .inspector_tools import decimal_locale_guard, doi_syntax_check, link_integrity_check
 from .mission_queue.templates_generic import get_generic_templates, list_templates
 
 # English status names exposed over MCP <-> internal state-machine values.
@@ -287,6 +288,19 @@ class Companion:
             str(args.get("author") or ""),
             str(args.get("tool_prefix") or "workflow__"))
 
+    # -- inspector tools (tanda 3, read-only) ----------------------------
+    def workflow_link_integrity_check(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        return link_integrity_check(
+            [self._workspace_path(str(x)) for x in (args.get("paths") or [])])
+
+    def workflow_doi_syntax_check(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        return doi_syntax_check(
+            [self._workspace_path(str(x)) for x in (args.get("paths") or [])])
+
+    def workflow_decimal_locale_guard(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        return decimal_locale_guard(
+            [self._workspace_path(str(x)) for x in (args.get("paths") or [])])
+
 
 def _schema(properties: Dict[str, Any], required: Optional[list] = None) -> Dict[str, Any]:
     return {"type": "object", "properties": properties,
@@ -387,6 +401,15 @@ TOOLS: list[Dict[str, Any]] = [
                              "chapter_title": _STR, "verifier": _STR,
                              "output_dir": _STR, "author": _STR,
                              "tool_prefix": _STR}, ["chapter_path"])},
+    {"name": "workflow_link_integrity_check", "readOnly": True,
+     "description": "Flag plain-text domains that are not clickable and broken relative markdown links. No network.",
+     "inputSchema": _schema({"paths": _STR_LIST}, ["paths"])},
+    {"name": "workflow_doi_syntax_check", "readOnly": True,
+     "description": "Validate DOI syntax found in text files; reports malformed DOIs. Never resolves over network.",
+     "inputSchema": _schema({"paths": _STR_LIST}, ["paths"])},
+    {"name": "workflow_decimal_locale_guard", "readOnly": True,
+     "description": "Flag documents mixing decimal comma and decimal point, a silent dose hazard. Reports, never rewrites.",
+     "inputSchema": _schema({"paths": _STR_LIST}, ["paths"])},
 ]
 
 
