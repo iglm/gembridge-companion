@@ -27,6 +27,7 @@ from .context_tools import (build_resume_cards, create_checkpoint,
                             render_selection_markdown, rollback,
                             select_context)
 from .mission_queue import BatchQueue, MissionItem, MissionStatus
+from .quality_tools import claim_ledger_audit, csv_schema_validate, privacy_guard
 from .mission_queue.templates_generic import get_generic_templates, list_templates
 
 # English status names exposed over MCP <-> internal state-machine values.
@@ -252,6 +253,22 @@ class Companion:
         path = self._workspace_path(str(args["path"]))
         return profile_csv(path, sample_rows=int(args.get("sample_rows") or 3))
 
+    # -- read-only quality gates (tanda 1) --------------------------------
+    def workflow_privacy_guard(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        paths = [self._workspace_path(str(p)) for p in (args.get("paths") or ["."])]
+        return privacy_guard(paths, list(args.get("denylist") or []))
+
+    def workflow_csv_schema_validate(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        path = self._workspace_path(str(args["path"]))
+        return csv_schema_validate(
+            path, list(args.get("required_columns") or []),
+            list(args.get("numeric_columns") or []),
+            args.get("status_column"), args.get("source_column"))
+
+    def workflow_claim_ledger_audit(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        return claim_ledger_audit(self._workspace_path(str(args["path"])),
+                                  self._workspace_path(str(args["ledger_path"])))
+
 
 def _schema(properties: Dict[str, Any], required: Optional[list] = None) -> Dict[str, Any]:
     return {"type": "object", "properties": properties,
@@ -329,6 +346,17 @@ TOOLS: list[Dict[str, Any]] = [
      "description": "Profile a CSV inside the workspace: row count, columns, per-column empty/numeric stats and sample rows.",
      "inputSchema": _schema({"path": _STR,
                              "sample_rows": {"type": "integer"}}, ["path"])},
+    {"name": "workflow_privacy_guard", "readOnly": True,
+     "description": "Scan workspace files for secret-looking patterns and denylist terms. Reports file/line/rule only, never the secret value.",
+     "inputSchema": _schema({"paths": _STR_LIST, "denylist": _STR_LIST})},
+    {"name": "workflow_csv_schema_validate", "readOnly": True,
+     "description": "Validate a CSV against required/numeric columns; a verified row without source is an error; unquoted extra fields are flagged.",
+     "inputSchema": _schema({"path": _STR, "required_columns": _STR_LIST,
+                             "numeric_columns": _STR_LIST,
+                             "status_column": _STR, "source_column": _STR}, ["path"])},
+    {"name": "workflow_claim_ledger_audit", "readOnly": True,
+     "description": "Find numbers with units in a text that have no matching value in the claims ledger CSV.",
+     "inputSchema": _schema({"path": _STR, "ledger_path": _STR}, ["path", "ledger_path"])},
 ]
 
 
