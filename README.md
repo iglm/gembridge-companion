@@ -274,5 +274,6 @@ GemBridge or its author.
 - [Cold review](docs/cold-review.md)
 - [Handover](docs/handover.md)
 - [Claims guide](docs/claims-guide.md)
+- [Quota saving](docs/quota-saving.md) — the seven taxes every mission pays, tools per phase, compiled dossier, short receipts, verify only the delta.
 - [Privacy boundary](docs/privacy-boundary.md)
 - [Five-minute example](docs/five-minute-example.md)
