@@ -3,6 +3,28 @@
 How a companion deployment moves from idea to retirement, and how
 blockers are recorded so work stops honestly instead of silently.
 
+
+> **Scope — read this first.** This companion is a **stdio MCP server**: it
+> has no HTTPS endpoint, no public hostname, no TLS certificate and no
+> pairing code of its own. Where this guide mentions HTTPS, hostnames,
+> certificates or pairing, that is the **host/gateway in front of it**
+> (for example GemBridge, which exposes the companion to remote clients
+> after you attach it through GemBridge's **Local MCP Hub**). If you run
+> the companion directly from a local stdio MCP client, skip the
+> hostname/certificate/pairing steps entirely — there is nothing to pair.
+
+## Two different state machines — do not confuse them
+
+This document is about the **deployment lifecycle** (is this
+installation/change trusted for real work yet?). That is a different
+state machine from a **mission's status** inside the companion
+(`preparing → ready → in-progress → in-verification → done`, with
+`blocked` reachable from any active mission state), which the
+companion enforces mechanically. A deployment can be `in-use` while
+individual missions are `blocked`, and a mission reaching `done` says
+nothing about the deployment lifecycle. The word `blocked` appears in
+both; always say which machine you mean.
+
 ## Lifecycle states
 
 A deployment (or a significant change to one) is always in exactly one
@@ -15,7 +37,7 @@ intends to meet them.
 | `draft` | Being designed or written; nothing running | Design reviewed; scope and privacy boundary stated |
 | `staged` | Running somewhere non-production, or built but not connected | Innocuous probe passes in the staged environment |
 | `paired` | At least one real client connected successfully | Probe passes from the client; tool count verified by formula |
-| `verified` | Independently checked against its claims | Cold review verdict is "approve" (see [cold-review.md](cold-review.md)) |
+| `verified` | Independently checked against its claims | Cold review verdict is "approve" — equivalently "fit" in delivery-protocol spelling (see [cold-review.md](cold-review.md)) |
 | `in-use` | Relied on for real work | — (steady state; changes re-enter at `staged`) |
 | `paused` | Deliberately stopped, expected to resume | Resume decision recorded with a reason |
 | `blocked` | Cannot proceed; waiting on something external | Blocker cleared and recorded as cleared |
