@@ -4,7 +4,10 @@ A standalone **stdio MCP companion server** that adds a workflow-continuity
 layer next to [GemBridge](https://github.com/mingzi206-gh/GemBridge):
 a mission queue with enforced state transitions and mandatory verification
 evidence, a blocker inbox, and context tools (budgeted context selection,
-checkpoint diff/rollback, session resume, CSV profiling).
+checkpoint diff/rollback, session resume, CSV profiling), zero-wait
+delegation, a mechanical delivery gate for workspace reports, and
+quota-saving phase profiles, receipts, dossiers and ledgers (v0.5.0,
+41 tools).
 
 It is an **independent companion, not a fork and not part of GemBridge**.
 GemBridge is the work of [mingzi206-gh](https://github.com/mingzi206-gh);
@@ -15,7 +18,10 @@ itself is not modified.
 
 - Zero third-party dependencies (Python 3.11+ standard library only).
 - No secrets are read, stored, or required.
-- State is a single JSON file in a directory you choose.
+- State is a small set of JSON files in a directory you choose:
+  `queue.json` (missions), plus `quota-ledger.json`,
+  `verification-ledger.json`, `disposable-sessions.json` and
+  `retrieval-index.json` created as those features are used.
 
 ## Why
 
@@ -98,8 +104,9 @@ gembridge-companion --state-dir ~/.gembridge-companion --workspace /path/to/your
 
 | Setting | Flag | Environment | Default |
 | :--- | :--- | :--- | :--- |
-| State directory (persisted `queue.json`) | `--state-dir` | `GEMBRIDGE_COMPANION_HOME` | `~/.gembridge-companion` |
+| State directory (persisted JSON state files, see above) | `--state-dir` | `GEMBRIDGE_COMPANION_HOME` | `~/.gembridge-companion` |
 | Workspace root (confines context/checkpoint/CSV tools) | `--workspace` | `GEMBRIDGE_COMPANION_WORKSPACE` | current directory |
+| Operator read-only library roots, referenced as `alias:relative/path` | — | `GEMBRIDGE_COMPANION_READ_ROOTS` (`alias=/abs/path`, comma-separated) | none |
 
 Context, checkpoint, and CSV tools refuse paths outside the workspace
 root, and context selection skips secret-looking filenames (`.env*`,
@@ -126,9 +133,9 @@ root, and context selection skips secret-looking filenames (`.env*`,
 | `workflow_privacy_guard` | ✓ | Scan for secret-looking patterns/denylist; reports file/line/rule, never the value |
 | `workflow_csv_schema_validate` | ✓ | Required/numeric columns; verified-without-source and corrupt rows flagged |
 | `workflow_claim_ledger_audit` | ✓ | Numbers with units in text lacking a matching claims-ledger value |
-| `workflow_claims_validate` | ✓ | Claims CSV validation: verified/unverified counts, corrupt rows, numeric claims missing unit/base/condition |
+| `workflow_claims_validate` | ✓ | Claims CSV validation. The CSV header is Spanish by design: `afirmacion,valor,unidad,base,condicion,fuente_en_workspace,estado,observacion` (claim, value, unit, base, condition, source-in-workspace, status, note); `estado` is `verificada`/`verified` or `[por verificar]`/`por verificar`/`unverified`. Counts verified/unverified, flags corrupt rows and numeric claims missing unit/base/condition |
 | `workflow_evidence_pack` | ✓ | sha256 + sanity checks (JSON status, CSV rows, word counts) for the exact files a verifier must audit |
-| `workflow_prompt_render` | ✓ | Next chapter-batch prompt rendered with the live tool names, so prompts never go stale |
+| `workflow_prompt_render` | ✓ | Prompt rendered with the live tool names, so prompts never go stale. Generic mode (`role` + `objective`: producer/verifier/delegate/handover) is the default path for general work; the older chapter mode (`chapter_path`/`book_title`/`chapter_title`) exists for book-chapter batches and is not required for other missions |
 | `workflow_link_integrity_check` | ✓ | Plain-text domains that are not clickable and broken relative links |
 | `workflow_doi_syntax_check` | ✓ | DOI syntax validation in text, no network resolution |
 | `workflow_decimal_locale_guard` | ✓ | Mixed decimal comma/point in one document, a silent dose hazard |
@@ -139,6 +146,17 @@ root, and context selection skips secret-looking filenames (`.env*`,
 | `workflow_batch_health` | ✓ | Ages, blocked age, rounds, open findings, pending dependencies, lease and stale missions |
 | `workflow_attachment_manifest` | ✓ | Fail-closed image/PDF/text manifest by magic bytes (20 MiB, sha256); not ready while preview unconfirmed |
 | `workflow_mission_heartbeat` | | Renew a claim lease; a live lease cannot be stolen by another actor |
+| `workflow_tool_profile` | ✓ | Phase tool profile (claim 6 / production 12 / verification 10 / delegate 4 / admin 41) with schema-token estimate and saving vs all 41 tools |
+| `workflow_receipt` | ✓ | Compact receipt for any payload: verdict, counts, first failures, sha256, detail path |
+| `workflow_quota_invoice` | | Per-mission quota ledger: record measured/estimated entries, totals, 80% budget alert, cost per verified deliverable |
+| `workflow_mission_preflight` | ✓ | Deterministic checks before waking an agent; `ready_to_wake` only when all pass and status is `ready` |
+| `workflow_mission_dossier` | ✓ | One-call compiled dossier for a disposable session: objective, criteria, deliverables, dependencies, findings, phase profile, preflight, invoice, hash, token budget |
+| `workflow_delta_read` | ✓ | ETag-style delta read: matching `known_etag` returns a tiny unchanged receipt; `known_line_hashes` returns only changed lines |
+| `workflow_verify_incremental` | | Incremental memoized verification against a persistent hash ledger; unchanged items reuse their verdict with `needs_model=false` |
+| `workflow_session_disposable` | | Disposable session lifecycle (start/check/close) with prompt-cache-ordered context: stable prefix first, volatile mission suffix last |
+| `workflow_retrieval_index` | | Local TF-IDF retrieval index over workspace paragraphs; queries return cited paragraphs (path, line, score) with a stale-source warning |
+| `workflow_route_phase` | ✓ | Cheapest tier allowed per task kind, sensitive veto to expensive-or-human, escalation after two failures |
+| `workflow_quota_calendar` | ✓ | Spend the quota pool that expires first; each pool's reserve percent stays protected for urgent work |
 
 ### Zero-wait delegation
 
@@ -221,7 +239,12 @@ workflow_mission_transition {
               "unblocked_by": "upstream team",
               "advances_while_blocked": ["write regression test"]}
 }
-// …or submit with evidence, then a *different* verifier completes it
+// …or deliver: first write the declared report deliverable into the
+// workspace (default path reports/<mission-id>/REPORT-<owner>-<YYYY-MM-DD>.md,
+// with verdict/evidence/risks/next-step sections). The delivery gate
+// rejects submit-verification until that file exists and validates —
+// a chat reply alone does not count as delivered.
+// Then submit with evidence, and a *different* verifier completes it:
 workflow_mission_submit_verification {
   "mission_id": "M1", "batch_id": "sprint-1",
   "result": {"diff": ["src/auth.py: null check"],
@@ -257,14 +280,29 @@ python -m unittest discover -s tests -v
 
 Layout: `src/gembridge_companion/` contains `mission_queue/`
 (state machine + generic templates), `blocker_inbox/`, `context_tools/`
-(selector, checkpoint diff/rollback, session resume, CSV), and
-`server.py` (the stdio MCP transport + tool layer).
+(selector, checkpoint diff/rollback, session resume, CSV),
+`quality_tools.py` (privacy guard, CSV schema, claim audit),
+`batch_tools.py` (claims validation, evidence pack, prompt render),
+`delegate_tools.py`, `inspector_tools.py`, `features.py` (criteria,
+dependencies, findings, attachments), `quota_tools.py` (phase profiles,
+invoice, receipts), `p1_tools.py` (delta reads, incremental
+verification, disposable sessions, retrieval index, routing, quota
+calendar), and `server.py` (the stdio MCP transport + tool layer).
 
-## License
+## Quota saving (P0 in v0.4.0, P1 in v0.5.0)
 
-[MIT](LICENSE). GemBridge is MIT-licensed by mingzi206-gh; this companion
-is an independent MIT-licensed project and is not affiliated with
-GemBridge or its author.
+Phase tool profiles (`workflow_tool_profile`, `tools/list` with `phase`),
+per-mission quota invoice with 80% budget alert
+(`workflow_quota_invoice`), compact receipts (`workflow_receipt`),
+one-call compiled dossier for disposable sessions
+(`workflow_mission_dossier`) and deterministic preflight before waking
+an agent (`workflow_mission_preflight`), incremental memoized
+verification (`workflow_verify_incremental`), disposable sessions with
+prompt-cache-ordered context (`workflow_session_disposable`), ETag delta
+reads (`workflow_delta_read`), a local TF-IDF retrieval index
+(`workflow_retrieval_index`), routing by phase (`workflow_route_phase`),
+a quota calendar (`workflow_quota_calendar`) and terse schemas
+(`tools/list` with `detail="terse"`). See [docs/quota-saving.md](docs/quota-saving.md).
 
 ## Guides
 
@@ -278,18 +316,8 @@ GemBridge or its author.
 - [Privacy boundary](docs/privacy-boundary.md)
 - [Five-minute example](docs/five-minute-example.md)
 
+## License
 
-## Quota-saving P0+P1 (v0.5.0)
-
-Phase tool profiles (`workflow_tool_profile`, `tools/list` with `phase`),
-per-mission quota invoice with 80% budget alert
-(`workflow_quota_invoice`), compact receipts (`workflow_receipt`),
-one-call compiled dossier for disposable sessions
-(`workflow_mission_dossier`) and deterministic preflight before waking
-an agent (`workflow_mission_preflight`), incremental memoized
-verification (`workflow_verify_incremental`), disposable sessions with
-prompt-cache-ordered context (`workflow_session_disposable`), ETag delta
-reads (`workflow_delta_read`), a local TF-IDF retrieval index
-(`workflow_retrieval_index`), routing by phase (`workflow_route_phase`),
-a quota calendar (`workflow_quota_calendar`) and terse schemas
-(`tools/list` with `detail="terse"`). See `docs/quota-saving.md`.
+[MIT](LICENSE). GemBridge is MIT-licensed by mingzi206-gh; this companion
+is an independent MIT-licensed project and is not affiliated with
+GemBridge or its author.
