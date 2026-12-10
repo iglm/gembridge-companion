@@ -5,6 +5,16 @@ change, performed against the evidence — not against the author's
 summary of the evidence. Its purpose is to catch the gap between what
 is claimed and what is true, while fixing that gap is still cheap.
 
+
+> **Scope — read this first.** This companion is a **stdio MCP server**: it
+> has no HTTPS endpoint, no public hostname, no TLS certificate and no
+> pairing code of its own. Where this guide mentions HTTPS, hostnames,
+> certificates or pairing, that is the **host/gateway in front of it**
+> (for example GemBridge, which exposes the companion to remote clients
+> after you attach it through GemBridge's **Local MCP Hub**). If you run
+> the companion directly from a local stdio MCP client, skip the
+> hostname/certificate/pairing steps entirely — there is nothing to pair.
+
 ## Principles
 
 - **The producer does not approve their own work.** The reviewer must
@@ -31,6 +41,22 @@ is claimed and what is true, while fixing that gap is still cheap.
 `cannot verify` is an honest verdict, not a failure. It is far better
 than an `approve` resting on material the reviewer could not open.
 
+Verdict vocabulary is shared with the delivery protocol
+([agent-delivery-protocol.md](agent-delivery-protocol.md)), whose
+report template uses `fit / minor fixes / fix before applying /
+not fit`. They are the same scale, spelled two ways:
+
+| Cold review | Delivery-protocol report | Meaning |
+| --- | --- | --- |
+| `approve` | `fit` | proceed as scoped |
+| `approve` with listed minor corrections | `minor fixes` | proceed once the listed minors are applied; no re-review of the whole |
+| `fix before applying` | `fix before applying` | correct the named defects, then focused re-review |
+| `reject` | `not fit` | do not apply; wrong approach, scope or boundary |
+| `cannot verify` | *(no equivalent — say so explicitly)* | evidence missing; never downgrade this to `minor fixes` |
+
+Use one spelling per document and, when quoting the other, give the
+equivalent in parentheses so nobody has to guess the mapping.
+
 ## Checklist
 
 ### Scope and claims
@@ -46,12 +72,16 @@ than an `approve` resting on material the reviewer could not open.
 
 ### Connectivity (when applicable)
 
-- [ ] Public hostname resolves externally; certificate matches the
-      hostname and is in date.
-- [ ] Pairing was done with an on-screen code, and no code appears in
-      any log, note, or document produced along the way.
+- [ ] Host/gateway public hostname resolves externally; certificate
+      matches the hostname and is in date. (The companion itself is
+      stdio — no hostname, certificate or pairing of its own.)
+- [ ] Pairing with the host/gateway was done with an on-screen code,
+      and no code appears in any log, note, or document produced
+      along the way.
 - [ ] The innocuous probe was run after pairing and its result
-      recorded with a time.
+      recorded with a time. For this companion the probe is
+      `tools/list` plus `workflow_mission_templates` (read-only);
+      there is no status/version/echo tool to call.
 - [ ] Tool count satisfies the formula in
       [connecting-clients.md](connecting-clients.md), counted as unique
       names from the client's view.
@@ -100,6 +130,8 @@ not-checked: <anything in scope that could not be examined, and why>
   whatever lets the author find the issue without asking.
 - **Praise is optional; precision is not.** "Looks good" is not a
   finding. "Count verified: 24 unique names listed, formula gives 24"
+  (24 is an invented illustrative number here, not a real count;
+  this companion exposes 41 tools at v0.5.0 before any host baseline)
   is.
 
 ## After the verdict
