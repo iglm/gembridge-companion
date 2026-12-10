@@ -6,6 +6,21 @@ being misled. Most operational harm from documentation comes not from
 errors of fact but from claims that were true once, somewhere, under
 conditions that no longer hold.
 
+
+> **Scope — read this first.** This companion is a **stdio MCP server**: it
+> has no HTTPS endpoint, no public hostname, no TLS certificate and no
+> pairing code of its own. Where this guide mentions HTTPS, hostnames,
+> certificates or pairing, that is the **host/gateway in front of it**
+> (for example GemBridge, which exposes the companion to remote clients
+> after you attach it through GemBridge's **Local MCP Hub**). If you run
+> the companion directly from a local stdio MCP client, skip the
+> hostname/certificate/pairing steps entirely — there is nothing to pair.
+
+All tool counts in the examples below (24, 20 + 5 − 1, …) are
+**invented illustrative numbers**, chosen so the arithmetic is easy to
+check. They are not measurements of this companion, which exposes 41
+tools at v0.5.0 before any host baseline is added.
+
 ## The three kinds of claim
 
 Every capability statement is one of these. Know which kind you are
@@ -99,3 +114,27 @@ A prompt, visible correction preserves trust. A quiet edit spends it.
 - [ ] If a capability: exercised, or only configured?
 - [ ] Could a reader act on this and be misled if conditions changed
       since the check? If so, add the condition or the date.
+
+## The claims CSV schema (Spanish headers, by design)
+
+`workflow_claims_validate` validates a claims ledger whose header row
+is Spanish. This is intentional and stable — do not translate the
+headers, or validation will report missing columns:
+
+```text
+afirmacion,valor,unidad,base,condicion,fuente_en_workspace,estado,observacion
+```
+
+| Column | Meaning | Rule |
+| --- | --- | --- |
+| `afirmacion` | the claim | must not be empty |
+| `valor` | numeric value (ranges/text allowed) | `NA`/`null`/… only when the row is unverified **and** cites a coded blocker such as `B-DATA` |
+| `unidad` | unit | required whenever `valor` is present |
+| `base` | base/denominator the value refers to | required whenever `valor` is present |
+| `condicion` | condition under which the value holds | required whenever `valor` is present |
+| `fuente_en_workspace` | source, as a workspace path or URL | required for verified rows; a path-like source must exist in the workspace |
+| `estado` | status | `verificada` or `verified`; or `[por verificar]`, `por verificar` or `unverified`. Anything else is an `unknown_status` error |
+| `observacion` | free-text note | optional; an optional `claim_id` column, if present, must keep one consistent value+unit |
+
+Rows with extra unquoted commas are flagged as corrupt
+(`extra_fields_unquoted_commas`) rather than silently shifted.
