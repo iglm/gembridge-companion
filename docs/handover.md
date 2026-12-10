@@ -6,6 +6,16 @@ when the receiving operator can run, verify, and if necessary stop
 the deployment using only the handover record and their own access —
 without asking the previous operator what anything means.
 
+
+> **Scope — read this first.** This companion is a **stdio MCP server**: it
+> has no HTTPS endpoint, no public hostname, no TLS certificate and no
+> pairing code of its own. Where this guide mentions HTTPS, hostnames,
+> certificates or pairing, that is the **host/gateway in front of it**
+> (for example GemBridge, which exposes the companion to remote clients
+> after you attach it through GemBridge's **Local MCP Hub**). If you run
+> the companion directly from a local stdio MCP client, skip the
+> hostname/certificate/pairing steps entirely — there is nothing to pair.
+
 ## When a handover is needed
 
 - The operator changes (person, team, or agent).
@@ -23,11 +33,12 @@ ambiguous, an explicit `none` is information.
 deployment:      <what this is, in one sentence>
 state:           <lifecycle state, per lifecycle-and-blockers.md>
 since:           <date the state was entered>
-hostname:        <public hostname, or "recorded in <secure location>">
-endpoint:        <endpoint path>
-certificate:     <issuer, expiry date, renewal method>
-pairing:         <how a new client pairs; where the pairing screen is>
-probe:           <the innocuous probe for this deployment>
+hostname:        <host/gateway public hostname, or "recorded in <secure location>">
+endpoint:        <host/gateway endpoint path; the companion itself is stdio>
+certificate:     <issuer, expiry date, renewal method — host/gateway side>
+pairing:         <how a new client pairs with the host/gateway; where its pairing screen is>
+companion:       <how it is attached: Local MCP Hub entry / stdio command, state dir, workspace>
+probe:           tools/list + workflow_mission_templates (read-only; no status/version/echo tool exists)
 tool count:      <last verified count, date/time, formula inputs>
 clients:         <which clients are paired, by label — no secrets>
 data access:     <exactly what data the companion can reach>
