@@ -257,9 +257,20 @@ class MissionItem:
     reopened_from: Optional[str] = None
     deliverables: List[Dict[str, Any]] = field(default_factory=list)
     delivery_validation: Optional[Dict[str, Any]] = None
+    dependencies: List[Dict[str, Any]] = field(default_factory=list)
+    acceptance_criteria: List[Dict[str, Any]] = field(default_factory=list)
+    findings: List[Dict[str, Any]] = field(default_factory=list)
+    review_rounds: int = 0
+    claim_lease: Optional[Dict[str, Any]] = None
+    attachments: List[Dict[str, Any]] = field(default_factory=list)
+    read_roots: List[str] = field(default_factory=list)
+    operation_ids: List[str] = field(default_factory=list)
+    created_at: str = field(default_factory=utc_now_iso)
+    updated_at: str = field(default_factory=utc_now_iso)
     history: List[Dict[str, Any]] = field(default_factory=list)
 
     def record_event(self, event_type: str, detail: str) -> None:
+        self.updated_at = utc_now_iso()
         self.history.append(
             {
                 "timestamp": utc_now_iso(),
@@ -285,6 +296,15 @@ class MissionItem:
             "reopened_from": self.reopened_from,
             "deliverables": [dict(d) for d in self.deliverables],
             "delivery_validation": self.delivery_validation,
+            "dependencies": [dict(d) for d in self.dependencies],
+            "acceptance_criteria": [dict(c) for c in self.acceptance_criteria],
+            "findings": [dict(f) for f in self.findings],
+            "review_rounds": self.review_rounds,
+            "claim_lease": self.claim_lease,
+            "attachments": [dict(a) for a in self.attachments],
+            "read_roots": list(self.read_roots),
+            "operation_ids": list(self.operation_ids),
+            "created_at": self.created_at, "updated_at": self.updated_at,
             "history": list(self.history),
         }
 
@@ -310,11 +330,21 @@ class MissionItem:
                           if isinstance(d, dict)],
             delivery_validation=data.get("delivery_validation")
             if isinstance(data.get("delivery_validation"), dict) else None,
+            dependencies=[dict(d) for d in data.get("dependencies", []) if isinstance(d, dict)],
+            acceptance_criteria=[dict(c) for c in data.get("acceptance_criteria", []) if isinstance(c, dict)],
+            findings=[dict(f) for f in data.get("findings", []) if isinstance(f, dict)],
+            review_rounds=int(data.get("review_rounds") or 0),
+            claim_lease=data.get("claim_lease") if isinstance(data.get("claim_lease"), dict) else None,
+            attachments=[dict(a) for a in data.get("attachments", []) if isinstance(a, dict)],
+            read_roots=[str(x) for x in data.get("read_roots", [])],
+            operation_ids=[str(x) for x in data.get("operation_ids", [])],
+            created_at=str(data.get("created_at") or utc_now_iso()),
+            updated_at=str(data.get("updated_at") or utc_now_iso()),
             history=list(data.get("history", [])),
         )
 
 
-SCHEMA_VERSION = 1
+SCHEMA_VERSION = 2
 
 
 @dataclass
@@ -324,6 +354,7 @@ class BatchQueue:
     batches: Dict[str, List[MissionItem]] = field(default_factory=dict)
     schema_version: int = SCHEMA_VERSION
     revision: int = 0
+    transition_log: List[Dict[str, Any]] = field(default_factory=list)
 
     def add_mission(self, mission: MissionItem, record_event: bool = True) -> None:
         bucket = self.batches.setdefault(mission.batch_id, [])
@@ -491,6 +522,7 @@ class BatchQueue:
         return {
             "queue_id": self.queue_id,
             "domain": self.domain,
+            "transition_log": list(self.transition_log),
             "batch_id": batch_id,
             "total_missions": len(items),
             "status_counts": counts,
@@ -507,6 +539,7 @@ class BatchQueue:
             "revision": self.revision,
             "queue_id": self.queue_id,
             "domain": self.domain,
+            "transition_log": list(self.transition_log),
             "batches": {
                 b_id: [m.to_dict() for m in m_list]
                 for b_id, m_list in self.batches.items()
@@ -537,7 +570,8 @@ class BatchQueue:
                 f"{SCHEMA_VERSION}; upgrade gembridge-companion")
         queue = cls(queue_id=str(raw["queue_id"]), domain=str(raw["domain"]),
                     schema_version=SCHEMA_VERSION,
-                    revision=int(raw.get("revision") or 0))
+                    revision=int(raw.get("revision") or 0),
+                    transition_log=[dict(x) for x in raw.get("transition_log", []) if isinstance(x, dict)])
         for b_id, m_list in raw.get("batches", {}).items():
             for m_data in m_list:
                 # Loading must not fabricate 'created' history events.

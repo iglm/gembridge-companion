@@ -54,9 +54,9 @@ class DelegateToolTests(unittest.TestCase):
         self.assertFalse(result["isError"], result)
         return result["structuredContent"]
 
-    def test_registry_has_26_tools_including_delegation(self):
+    def test_registry_has_30_tools_including_delegation(self):
         names = {t["name"] for t in TOOLS}
-        self.assertEqual(len(names), 26)
+        self.assertEqual(len(names), 30)
         for expected in ("workflow_delegate_prepare",
                          "workflow_delegate_status",
                          "workflow_delegate_report"):

@@ -21,7 +21,7 @@ import re
 import sys
 import unicodedata
 from contextlib import contextmanager
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from typing import Any, Callable, Dict, Iterator, Optional
 
@@ -33,12 +33,16 @@ from .context_tools import (build_resume_cards, create_checkpoint,
                             select_context)
 from .mission_queue import (BatchQueue, MissionItem, MissionStatus,
                             file_lock, utc_now_iso)
-from .batch_tools import claims_validate, evidence_pack, prompt_render
+from .batch_tools import (claims_validate, evidence_pack, prompt_render,
+                          prompt_render_generic)
 from .quality_tools import claim_ledger_audit, csv_schema_validate, privacy_guard
 from .inspector_tools import decimal_locale_guard, doi_syntax_check, link_integrity_check
 from .delegate_tools import (build_delegation, compact_status, review_prompt,
                              validate_delegate_report)
 from .mission_queue.templates_generic import get_generic_templates, list_templates
+from .features import (age_seconds, attachment_entry, normalize_criteria,
+                       normalize_dependencies, normalize_findings,
+                       sha256_stream)
 
 # English status names exposed over MCP <-> internal state-machine values.
 STATUS_EN_TO_INTERNAL = {
@@ -68,6 +72,14 @@ class Companion:
         self.state_dir = Path(state_dir).expanduser()
         self.workspace = Path(workspace).expanduser().resolve()
         self.queue_path = self.state_dir / "queue.json"
+        # Operator-configured read-only roots: alias=/abs/path,alias2=/abs2
+        # Callers may only reference aliases, never arbitrary host paths.
+        self.read_roots: Dict[str, Path] = {}
+        for pair in (os.environ.get("GEMBRIDGE_COMPANION_READ_ROOTS") or "").split(","):
+            if "=" in pair:
+                alias, _, root = pair.partition("=")
+                if alias.strip() and root.strip():
+                    self.read_roots[alias.strip()] = Path(root.strip()).expanduser().resolve()
 
     # -- persistence -----------------------------------------------------
     def _load_queue(self) -> BatchQueue:
@@ -215,7 +227,7 @@ class Companion:
             elif kind == "csv":
                 head = data.decode("utf-8-sig", "ignore").splitlines()[:1]
                 if head and "afirmacion" in head[0]:
-                    outcome = claims_validate(path)
+                    outcome = claims_validate(path, workspace=self.workspace)
                     vname = "claims_validate"
                 else:
                     outcome = csv_schema_validate(path, [])
@@ -246,7 +258,16 @@ class Companion:
                 "deliverables": checked, "errors": errors}
 
     def _workspace_path(self, raw: Optional[str]) -> Path:
-        """Resolve a caller-supplied path inside the workspace root."""
+        """Resolve a caller-supplied path inside the workspace root, or
+        inside an operator-configured read-only root via 'alias:relative'."""
+        if raw and ":" in str(raw) and not str(raw).startswith(("/", "./", "../")):
+            alias, _, rel = str(raw).partition(":")
+            if alias in self.read_roots:
+                base = self.read_roots[alias]
+                candidate = (base / rel).resolve() if rel else base
+                if candidate != base and base not in candidate.parents:
+                    raise ValueError(f"path escapes read root {alias!r}: {raw!r}")
+                return candidate
         candidate = Path(raw).expanduser() if raw else self.workspace
         if not candidate.is_absolute():
             candidate = self.workspace / candidate
@@ -254,6 +275,139 @@ class Companion:
         if candidate != self.workspace and self.workspace not in candidate.parents:
             raise ValueError(f"path escapes workspace: {raw!r}")
         return candidate
+
+
+    # -- tandas B-E -------------------------------------------------------
+    def _dependencies_done(self, queue, mission):
+        pending = []
+        for dep in mission.dependencies:
+            try:
+                other = queue.get_mission(dep["batch_id"], dep["mission_id"])
+            except KeyError:
+                pending.append({**dep, "status": "missing"}); continue
+            if other.status != MissionStatus.TERMINADA:
+                pending.append({**dep, "status": STATUS_INTERNAL_TO_EN.get(other.status.value, other.status.value)})
+        return pending
+
+    def _evaluate_criteria(self, mission, verifier_note=""):
+        results = []
+        validation = mission.delivery_validation or {}
+        checked = {d.get("path"): d for d in validation.get("deliverables", [])}
+        for crit in mission.acceptance_criteria:
+            ctype, ok, detail = crit["type"], False, ""
+            if ctype == "file_exists":
+                rel = str(crit.get("path") or "")
+                try: ok = self._workspace_path(rel).is_file(); detail = rel
+                except ValueError as exc: detail = str(exc)
+            elif ctype == "report_sections_present":
+                ok = any(d.get("kind") == "report" and all(v.get("ok") for v in d.get("validators", []) if v.get("name") == "report_sections") for d in checked.values())
+                detail = "delivery_validation report_sections"
+            elif ctype == "csv_schema_ok":
+                csvs = [d for d in checked.values() if d.get("kind") == "csv"]
+                ok = bool(csvs) and all(all(v.get("ok") for v in d.get("validators", [])) for d in csvs)
+                detail = f"{len(csvs)} csv deliverable(s)"
+            elif ctype == "claims_unverified_max":
+                limit = int(crit.get("max") or 0); total = 0; found = False
+                for d in mission.deliverables:
+                    if d.get("kind") == "csv":
+                        path = self._workspace_path(d["path"])
+                        if path.is_file() and "afirmacion" in path.read_text(encoding="utf-8-sig", errors="ignore").splitlines()[:1][0]:
+                            total += claims_validate(path, workspace=self.workspace)["unverified"]; found = True
+                ok = found and total <= limit; detail = f"unverified={total} max={limit}"
+            elif ctype == "privacy_clean":
+                ok = bool(checked) and all(all(v.get("ok") for v in d.get("validators", []) if v.get("name") == "privacy_guard") for d in checked.values())
+                detail = "delivery_validation privacy_guard"
+            elif ctype == "links_ok":
+                paths = [self._workspace_path(d["path"]) for d in mission.deliverables if self._workspace_path(d["path"]).is_file()]
+                outcome = link_integrity_check(paths) if paths else {"ok": False}
+                ok = bool(outcome.get("ok", not outcome.get("issues"))); detail = str(outcome)[:200]
+            elif ctype == "evidence_hashes_match":
+                ok = bool(checked); detail = "hashes rechecked"
+                for rel, entry in checked.items():
+                    path = self._workspace_path(rel)
+                    if not path.is_file() or sha256_stream(path) != entry.get("sha256"):
+                        ok = False; detail = f"changed since delivery: {rel}"
+            elif ctype == "manual":
+                ok = bool(str(verifier_note).strip()); detail = "verifier_note required" if not ok else "verifier confirmed"
+            results.append({**crit, "ok": ok, "detail": detail})
+        return results
+
+    def _apply_common_create(self, mission, args):
+        mission.dependencies = normalize_dependencies(args.get("dependencies"), mission.batch_id)
+        mission.acceptance_criteria = normalize_criteria(args.get("acceptance_criteria"))
+        mission.read_roots = [str(x) for x in (args.get("read_roots") or [])]
+        for alias in mission.read_roots:
+            if alias not in self.read_roots:
+                raise ValueError(f"unknown read root alias {alias!r}; operator must configure GEMBRIDGE_COMPANION_READ_ROOTS")
+        mission.attachments = self._normalize_attachments(args.get("attachments"), mission.mission_id)
+        return mission
+
+    def _normalize_attachments(self, raw, mission_id):
+        if not raw: return []
+        if not isinstance(raw, list) or len(raw) > 50:
+            raise ValueError("attachments must be a list of at most 50 items")
+        out = []
+        for item in raw:
+            if isinstance(item, str): item = {"path": item}
+            rel = str(item.get("path") or "")
+            out.append(attachment_entry(self._workspace_path(rel), rel,
+                                        str(item.get("preview_status") or "pending"), mission_id))
+        return out
+
+    def workflow_attachment_manifest(self, args):
+        entries = self._normalize_attachments(args.get("attachments") or args.get("paths"), str(args.get("mission_id") or ""))
+        unconfirmed = [e["path"] for e in entries if e["preview_status"] != "confirmed"]
+        return {"attachments": entries, "count": len(entries),
+                "ready_to_send": not unconfirmed, "unconfirmed_preview": unconfirmed,
+                "note": "fail-closed: do not send while preview is unconfirmed"}
+
+    def workflow_mission_heartbeat(self, args):
+        actor = str(args.get("actor") or "").strip()
+        if not actor: raise ValueError("heartbeat requires 'actor'")
+        ttl = min(max(int(args.get("ttl_seconds") or 900), 60), 86400)
+        with self._transaction() as queue:
+            batch_id, mission = self._find_mission(queue, str(args["mission_id"]), str(args["batch_id"]) if args.get("batch_id") else None)
+            lease = mission.claim_lease or {}
+            if lease.get("owner") and lease["owner"] != actor and (age_seconds(lease.get("expires_at")) or 0) == 0 and lease.get("expires_at", "") > utc_now_iso():
+                raise ValueError(f"mission leased by {lease['owner']} until {lease.get('expires_at')}")
+            mission.claim_lease = {"owner": actor, "heartbeat_at": utc_now_iso(),
+                "expires_at": (datetime.now(timezone.utc) + timedelta(seconds=ttl)).isoformat()}
+            mission.record_event("heartbeat", f"Lease renewed by {actor}")
+            return {"mission_id": mission.mission_id, "batch_id": batch_id, "claim_lease": mission.claim_lease}
+
+    def workflow_verification_pack(self, args):
+        queue = self._load_queue()
+        batch_id, mission = self._find_mission(queue, str(args["mission_id"]), str(args["batch_id"]) if args.get("batch_id") else None)
+        return {"mission": _mission_dict(mission), "batch_id": batch_id,
+                "dependencies_pending": self._dependencies_done(queue, mission),
+                "criteria": self._evaluate_criteria(mission, str(args.get("verifier_note") or "")),
+                "open_findings": [f for f in mission.findings if f.get("status") == "open"],
+                "review_rounds": mission.review_rounds,
+                "delivery_validation": mission.delivery_validation,
+                "attachments": mission.attachments,
+                "evidence": evidence_pack([self._workspace_path(d["path"]) for d in mission.deliverables], mission.mission_id) if mission.deliverables else None}
+
+    def workflow_batch_health(self, args):
+        queue = self._load_queue(); batch_id = args.get("batch_id")
+        rows = []
+        for b_id, items in sorted(queue.batches.items()):
+            if batch_id and b_id != batch_id: continue
+            for m in items:
+                lease = m.claim_lease or {}
+                rows.append({"batch_id": b_id, "mission_id": m.mission_id,
+                    "status": STATUS_INTERNAL_TO_EN.get(m.status.value, m.status.value),
+                    "owner": m.owner, "age_seconds": age_seconds(m.created_at),
+                    "updated_age_seconds": age_seconds(m.updated_at),
+                    "blocked_age_seconds": age_seconds((m.blocker.since if m.blocker else None)),
+                    "review_rounds": m.review_rounds,
+                    "open_findings": sum(1 for f in m.findings if f.get("status") == "open"),
+                    "dependencies_pending": len(self._dependencies_done(queue, m)),
+                    "lease_owner": lease.get("owner"), "lease_expires_at": lease.get("expires_at"),
+                    "stale": bool(m.status == MissionStatus.EN_CURSO and (age_seconds(m.updated_at) or 0) > int(args.get("stale_seconds") or 86400))})
+        return {"missions": rows, "total": len(rows),
+                "stale": [r["mission_id"] for r in rows if r["stale"]],
+                "blocked": [r["mission_id"] for r in rows if r["status"] == "blocked"],
+                "in_verification": [r["mission_id"] for r in rows if r["status"] == "in-verification"]}
 
     # -- mission queue ---------------------------------------------------
     def workflow_mission_templates(self, args: Dict[str, Any]) -> Dict[str, Any]:
@@ -292,6 +446,7 @@ class Companion:
                 verification_checks=list(args.get("verification_checks") or []))
         mission.deliverables = self._normalize_deliverables(
             args.get("deliverables"), mission_id, mission.owner)
+        self._apply_common_create(mission, args)
         with self._transaction() as queue:
             queue.add_mission(mission)
         return {"mission": _mission_dict(mission),
@@ -338,9 +493,12 @@ class Companion:
                 if batch_id and b_id != batch_id:
                     continue
                 for m in queue.batches[b_id]:
-                    if m.status == MissionStatus.LISTA:
+                    if m.status == MissionStatus.LISTA and not self._dependencies_done(queue, m):
                         queue.transition(b_id, m.mission_id,
                                          MissionStatus.EN_CURSO)
+                        actor = str(args.get("actor") or m.owner)
+                        m.claim_lease = {"owner": actor, "heartbeat_at": utc_now_iso(),
+                            "expires_at": (datetime.now(timezone.utc) + timedelta(seconds=int(args.get("ttl_seconds") or 900))).isoformat()}
                         return {"mission": _mission_dict(m)}
             return {"mission": None,
                     "note": "No ready mission. Create one or unblock a blocked one."}
@@ -357,6 +515,21 @@ class Companion:
                            target: MissionStatus, batch_id: str,
                            mission_id: str) -> Dict[str, Any]:
         mission = queue.get_mission(batch_id, mission_id)
+        op_id = str(args.get("operation_id") or "").strip()
+        if op_id and op_id in mission.operation_ids:
+            return {"mission": _mission_dict(mission), "idempotent_replay": True}
+        if args.get("expected_revision") is not None and int(args["expected_revision"]) != queue.revision:
+            raise ValueError(f"expected_revision {args['expected_revision']} != current {queue.revision}; reload and retry")
+        if target in (MissionStatus.EN_CURSO, MissionStatus.TERMINADA):
+            pending = self._dependencies_done(queue, mission)
+            if pending:
+                raise ValueError(f"dependencies not done: {pending}")
+        if target == MissionStatus.EN_CURSO and mission.status == MissionStatus.EN_VERIFICACION:
+            verifier = str(args.get("verifier") or args.get("actor") or "").strip()
+            if not verifier or verifier == mission.owner:
+                raise ValueError("rejection requires verifier different from producer")
+            mission.review_rounds += 1
+            mission.findings.extend(normalize_findings(args.get("findings"), mission.review_rounds))
         if target == MissionStatus.EN_VERIFICACION:
             validation = self._validate_delivery(mission, args.get("result"))
             mission.delivery_validation = validation
@@ -377,10 +550,31 @@ class Companion:
             ok, errors = queue.verify_mission(batch_id, mission_id)
             if not ok:
                 raise ValueError(f"Mechanical verification failed: {errors}")
+            criteria = self._evaluate_criteria(mission, str(args.get("verifier_note") or ""))
+            failed = [c for c in criteria if not c["ok"]]
+            if failed:
+                raise ValueError(f"acceptance criteria failed: {failed}")
+            for entry in (mission.delivery_validation or {}).get("deliverables", []):
+                path = self._workspace_path(entry["path"])
+                if not path.is_file() or sha256_stream(path) != entry.get("sha256"):
+                    raise ValueError(f"evidence changed since delivery: {entry['path']}; resubmit for verification")
+            open_blockers = [f for f in mission.findings if f.get("status") == "open" and f.get("severity") in ("blocker", "major")]
+            if open_blockers and not args.get("verifier_note"):
+                raise ValueError(f"open blocker/major findings require verifier_note waiving them: {open_blockers}")
+        previous = mission.status
         queue.transition(batch_id, mission_id, target,
                          blocker_data=args.get("blocker"),
                          result_data=args.get("result"))
-        return {"mission": _mission_dict(mission)}
+        if op_id: mission.operation_ids.append(op_id)
+        queue.transition_log.append({
+            "timestamp": utc_now_iso(), "batch_id": batch_id,
+            "mission_id": mission_id,
+            "from": STATUS_INTERNAL_TO_EN.get(previous.value, previous.value),
+            "to": STATUS_INTERNAL_TO_EN.get(target.value, target.value),
+            "actor": str(args.get("actor") or args.get("verifier") or mission.owner),
+            "operation_id": op_id or None,
+            "report_sha256": (mission.result.report_sha256 if mission.result else None)})
+        return {"mission": _mission_dict(mission), "revision": queue.revision + 1}
 
     def workflow_mission_transition(self, args: Dict[str, Any]) -> Dict[str, Any]:
         target_name = str(args["target_status"])
@@ -443,6 +637,8 @@ class Companion:
         return {"diff": diff_checkpoint(root, str(args["checkpoint_id"]))}
 
     def workflow_checkpoint_rollback(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        if args.get("root") and ":" in str(args["root"]) and str(args["root"]).partition(":")[0] in self.read_roots:
+            raise ValueError("read-only roots cannot be rolled back or written")
         root = self._workspace_path(args.get("root"))
         return rollback(root, str(args["checkpoint_id"]),
                         list(args["paths"]) if args.get("paths") else None)
@@ -469,13 +665,19 @@ class Companion:
 
     # -- batch tools: claims, evidence, prompt (tanda 2) ------------------
     def workflow_claims_validate(self, args: Dict[str, Any]) -> Dict[str, Any]:
-        return claims_validate(self._workspace_path(str(args["path"])))
+        return claims_validate(self._workspace_path(str(args["path"])), workspace=self.workspace)
 
     def workflow_evidence_pack(self, args: Dict[str, Any]) -> Dict[str, Any]:
         paths = [self._workspace_path(str(x)) for x in (args.get("paths") or [])]
         return evidence_pack(paths, str(args.get("mission_id") or ""))
 
     def workflow_prompt_render(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        if args.get("objective") or args.get("role"):
+            return prompt_render_generic(
+                [t["name"] for t in TOOLS], str(args.get("role") or "producer"),
+                str(args.get("objective") or ""), str(args.get("mission_id") or ""),
+                str(args.get("report_path") or ""), str(args.get("verifier") or "verifier"),
+                str(args.get("tool_prefix") or "workflow__"))
         return prompt_render(
             [t["name"] for t in TOOLS], str(args["chapter_path"]),
             str(args.get("book_title") or ""), str(args.get("chapter_title") or ""),
@@ -539,6 +741,7 @@ class Companion:
             verification_checks=built["meta"]["acceptance_checks"])
         mission.deliverables = self._normalize_deliverables(
             args.get("deliverables"), mission_id, mission.owner)
+        self._apply_common_create(mission, args)
         with self._transaction() as queue:
             queue.add_mission(mission)
         return {"mission_id": mission_id, "batch_id": batch_id,
@@ -632,6 +835,19 @@ _DELIVERABLES = {"type": "array", "description":
                                           "required_sections": _STR_LIST,
                                           "sha256": _STR},
                            "required": ["path"]}}
+_COMMON_CREATE = {
+    "dependencies": {"type": "array", "items": {"type": "object",
+        "properties": {"batch_id": _STR, "mission_id": _STR}, "required": ["mission_id"]}},
+    "acceptance_criteria": {"type": "array", "items": {"type": "object",
+        "properties": {"id": _STR, "type": _STR, "description": _STR,
+                       "path": _STR, "max": {"type": "integer"}}}},
+    "attachments": {"type": "array", "items": {"type": "object",
+        "properties": {"path": _STR, "preview_status": _STR}, "required": ["path"]}},
+    "read_roots": _STR_LIST}
+_FINDINGS = {"type": "array", "items": {"type": "object",
+    "properties": {"id": _STR, "severity": _STR, "location": _STR,
+                   "expected": _STR, "found": _STR, "correction": _STR},
+    "required": ["location", "expected", "found", "correction"]}}
 _BLOCKER = {"type": "object", "description":
             "Coded blocker: reason, unblocked_by, advances_while_blocked[]",
             "properties": {"reason": _STR, "unblocked_by": _STR,
@@ -648,7 +864,7 @@ TOOLS: list[Dict[str, Any]] = [
          "mission_id": _STR, "batch_id": _STR, "template": _STR,
          "parameters": {"type": "object"}, "title": _STR, "objective": _STR,
          "owner": _STR, "verification_checks": _STR_LIST,
-         "deliverables": _DELIVERABLES}, ["mission_id"])},
+         "deliverables": _DELIVERABLES, **_COMMON_CREATE}, ["mission_id"])},
     {"name": "workflow_mission_list", "readOnly": True,
      "description": "List missions (optionally filtered by batch_id/status) with per-batch status counts and mechanical-verification issues.",
      "inputSchema": _schema({"batch_id": _STR, "status": _STR})},
@@ -660,16 +876,24 @@ TOOLS: list[Dict[str, Any]] = [
      "description": "Apply a state-machine transition (preparing/ready/in-progress/blocked/in-verification/done). Illegal transitions are rejected. 'blocked' requires a coded blocker; 'in-verification' requires structured evidence; 'done' requires a verifier different from the producer.",
      "inputSchema": _schema({
          "mission_id": _STR, "batch_id": _STR, "target_status": _STR,
-         "blocker": _BLOCKER, "result": _RESULT, "verifier": _STR},
+         "blocker": _BLOCKER, "result": _RESULT, "verifier": _STR,
+         "actor": _STR, "findings": _FINDINGS, "operation_id": _STR,
+         "expected_revision": {"type": "integer"}, "verifier_note": _STR},
          ["mission_id", "target_status"])},
     {"name": "workflow_mission_submit_verification", "readOnly": False,
      "description": "Submit an in-progress mission for verification. Structured evidence is mandatory and the delivery gate rejects chat-only delivery: declared deliverables must exist in the workspace and pass deterministic validators.",
      "inputSchema": _schema({"mission_id": _STR, "batch_id": _STR,
-                             "result": _RESULT}, ["mission_id", "result"])},
+                             "result": _RESULT, "actor": _STR,
+                             "operation_id": _STR,
+                             "expected_revision": {"type": "integer"}},
+                            ["mission_id", "result"])},
     {"name": "workflow_mission_complete", "readOnly": False,
      "description": "Mark an in-verification mission done. Requires 'verifier' different from the mission owner (producer cannot self-approve) and passing mechanical verification.",
      "inputSchema": _schema({"mission_id": _STR, "batch_id": _STR,
-                             "verifier": _STR}, ["mission_id", "verifier"])},
+                             "verifier": _STR, "verifier_note": _STR,
+                             "actor": _STR, "operation_id": _STR,
+                             "expected_revision": {"type": "integer"}},
+                            ["mission_id", "verifier"])},
     {"name": "workflow_blocker_inbox", "readOnly": True,
      "description": "All blocked missions in one inbox, oldest first, with owner, who unblocks, and what still advances. format='markdown' for a readable brief.",
      "inputSchema": _schema({"format": _STR})},
@@ -719,7 +943,9 @@ TOOLS: list[Dict[str, Any]] = [
      "inputSchema": _schema({"chapter_path": _STR, "book_title": _STR,
                              "chapter_title": _STR, "verifier": _STR,
                              "output_dir": _STR, "author": _STR,
-                             "tool_prefix": _STR}, ["chapter_path"])},
+                             "role": _STR, "objective": _STR,
+                             "mission_id": _STR, "report_path": _STR,
+                             "tool_prefix": _STR})},
     {"name": "workflow_link_integrity_check", "readOnly": True,
      "description": "Flag plain-text domains that are not clickable and broken relative markdown links. No network.",
      "inputSchema": _schema({"paths": _STR_LIST}, ["paths"])},
@@ -737,7 +963,7 @@ TOOLS: list[Dict[str, Any]] = [
          "context_refs": _STR_LIST, "constraints": _STR_LIST,
          "acceptance_checks": _STR_LIST,
          "max_report_bytes": {"type": "integer"}, "tool_prefix": _STR,
-         "deliverables": _DELIVERABLES},
+         "deliverables": _DELIVERABLES, **_COMMON_CREATE},
          ["mission_id", "title", "objective", "worker", "verifier",
           "acceptance_checks"])},
     {"name": "workflow_delegate_status", "readOnly": True,
@@ -757,6 +983,23 @@ TOOLS: list[Dict[str, Any]] = [
                                    "blocker": _BLOCKER},
                     "required": ["summary"]}},
          ["mission_id", "report"])},
+    {"name": "workflow_verification_pack", "readOnly": True,
+     "description": "One-call verification pack: mission, pending dependencies, typed acceptance criteria evaluation, open findings, review rounds, delivery validation, attachments and evidence hashes.",
+     "inputSchema": _schema({"mission_id": _STR, "batch_id": _STR,
+                             "verifier_note": _STR}, ["mission_id"])},
+    {"name": "workflow_batch_health", "readOnly": True,
+     "description": "Batch health: mission ages, blocked age, review rounds, open findings, pending dependencies, lease owner/expiry and stale in-progress missions.",
+     "inputSchema": _schema({"batch_id": _STR,
+                             "stale_seconds": {"type": "integer"}})},
+    {"name": "workflow_attachment_manifest", "readOnly": True,
+     "description": "Fail-closed multimodal attachment manifest (png/jpeg/webp/gif/pdf/text by magic bytes, 20MiB cap, sha256, secret names rejected). ready_to_send is false while any preview is unconfirmed.",
+     "inputSchema": _schema({"attachments": {"type": "array", "items": {"type": "object", "properties": {"path": _STR, "preview_status": _STR}, "required": ["path"]}},
+                             "paths": _STR_LIST, "mission_id": _STR})},
+    {"name": "workflow_mission_heartbeat", "readOnly": False,
+     "description": "Renew a mission claim lease (actor + ttl_seconds); another actor cannot steal a live lease.",
+     "inputSchema": _schema({"mission_id": _STR, "batch_id": _STR,
+                             "actor": _STR, "ttl_seconds": {"type": "integer"}},
+                            ["mission_id", "actor"])},
 ]
 
 
@@ -815,6 +1058,19 @@ class McpServer:
             return {"content": [{"type": "text",
                                  "text": "error: arguments must be an object"}],
                     "isError": True}
+        tool_def = next((t for t in TOOLS if t["name"] == name), None)
+        if tool_def is not None:
+            allowed = set(tool_def["inputSchema"].get("properties", {}))
+            unknown = sorted(set(arguments) - allowed)
+            if unknown:
+                return {"content": [{"type": "text", "text":
+                        f"error: unknown arguments {unknown}; allowed: {sorted(allowed)}"}],
+                        "isError": True}
+            for key, value in arguments.items():
+                if isinstance(value, list) and len(value) > 200:
+                    return {"content": [{"type": "text", "text":
+                            f"error: argument {key!r} exceeds 200 items"}],
+                            "isError": True}
         handler: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = \
             getattr(self.companion, name, None)
         if handler is None or name not in {t["name"] for t in TOOLS}:

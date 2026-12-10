@@ -87,6 +87,55 @@ def get_generic_templates() -> Dict[str, MissionTemplate]:
                 "CI green on the exact release commit",
                 "Rollback/revert path stated"],
             default_owner="maintainer"),
+        "verify-others-work": MissionTemplate(
+            template_id=f"tpl-verify-others-work-v{VERSION}",
+            title="Verify {{subject}} (read-only)",
+            objective_template="Cold-review '{{subject}}' from {{source}} without editing it; verdict with structured findings.",
+            required_params=["subject", "source"],
+            verification_checks=["Producer and verifier differ", "Findings cite location/expected/found/correction", "Report saved in workspace"],
+            default_owner="verifier"),
+        "research-with-sources": MissionTemplate(
+            template_id=f"tpl-research-with-sources-v{VERSION}",
+            title="Research {{question}}",
+            objective_template="Answer '{{question}}' only from preserved sources; every numeric claim carries value, unit, base, condition and source or is marked unverified.",
+            required_params=["question"],
+            verification_checks=["Claims CSV validates", "Verified claims have preserved sources", "Unverified items carry blocker codes"],
+            default_owner="researcher"),
+        "csv-audit": MissionTemplate(
+            template_id=f"tpl-csv-audit-v{VERSION}",
+            title="Audit CSV {{path}}",
+            objective_template="Profile and schema-validate '{{path}}'; report corrupt rows, null semantics and duplicate claim ids.",
+            required_params=["path"],
+            verification_checks=["Schema validator output attached", "Nulls declared with blocker codes"],
+            default_owner="auditor"),
+        "content-batch": MissionTemplate(
+            template_id=f"tpl-content-batch-v{VERSION}",
+            title="Content batch from {{source}}",
+            objective_template="Produce the declared content batch from '{{source}}' with claims CSV and full workspace report; publish nothing.",
+            required_params=["source"],
+            verification_checks=["Deliverables exist in workspace", "Claims validate", "No publication performed"],
+            default_owner="producer"),
+        "quota-handover": MissionTemplate(
+            template_id=f"tpl-quota-handover-v{VERSION}",
+            title="Handover {{subject}}",
+            objective_template="Package state, evidence hashes, blockers and next step for '{{subject}}' so another agent resumes without the chat.",
+            required_params=["subject"],
+            verification_checks=["Handover report in workspace", "Evidence hashes match", "Next step is executable"],
+            default_owner="producer"),
+        "cold-review": MissionTemplate(
+            template_id=f"tpl-cold-review-v{VERSION}",
+            title="Cold review {{subject}}",
+            objective_template="Review '{{subject}}' with no prior conversation context through numbers, logic and completeness lenses.",
+            required_params=["subject"],
+            verification_checks=["Reviewer had no producer context", "Graduated verdict stated"],
+            default_owner="verifier"),
+        "apply-after-verification": MissionTemplate(
+            template_id=f"tpl-apply-after-verification-v{VERSION}",
+            title="Apply verified {{subject}}",
+            objective_template="Apply '{{subject}}' only after its verification dependency is done by a different verifier.",
+            required_params=["subject"],
+            verification_checks=["Dependency done before start", "Rollback path stated"],
+            default_owner="producer"),
     }
 
 

@@ -81,7 +81,7 @@ each entry has `command`, `args`, `env`, and optionally `cwd`):
 If you installed it with `pip` instead, use
 `"command": "gembridge-companion"` and drop the `--from …` arguments.
 
-Keep it in **Direct** mode (26 tools is small) and the tools appear to
+Keep it in **Direct** mode (30 tools is small) and the tools appear to
 cloud clients as `workflow-companion__workflow_mission_create`, etc.
 **Catalog** mode (`mcp_hub_search` + `mcp_hub_call`) also works.
 
@@ -109,7 +109,7 @@ root, and context selection skips secret-looking filenames (`.env*`,
 
 | Tool | Read-only | Purpose |
 | :--- | :---: | :--- |
-| `workflow_mission_templates` | ✓ | List generic templates (refactor, review, bugfix, migration, onboarding, release) with required parameters and verification checks |
+| `workflow_mission_templates` | ✓ | List generic templates (software + verify/research/CSV/content/handover/cold-review/apply-after-verification) with required parameters and verification checks |
 | `workflow_mission_create` | | Create a `ready` mission from a template (`template` + `parameters`) or manually (`title` + `objective`); `owner` is the producer |
 | `workflow_mission_list` | ✓ | Missions filtered by `batch_id`/`status`, with per-batch counts and mechanical-verification issues |
 | `workflow_mission_next` | | Next `ready` mission; `claim: true` also moves it to `in-progress` |
@@ -135,6 +135,10 @@ root, and context selection skips secret-looking filenames (`.env*`,
 | `workflow_delegate_prepare` | | Zero-wait delegation: mission for a remote worker with acceptance checks, hard report byte cap and compact dispatch prompt; the host then stops |
 | `workflow_delegate_status` | ✓ | Tiny poll reply (status, `wake_host`, report digest) for a deterministic watcher/cron, so the host model spends zero tokens waiting |
 | `workflow_delegate_report` | | Worker's compact structured report (byte cap enforced) → `in-verification` with a cold-review prompt, or `blocked` with a coded blocker |
+| `workflow_verification_pack` | ✓ | One-call pack: dependencies, typed criteria, open findings, rounds, delivery validation, attachments, evidence hashes |
+| `workflow_batch_health` | ✓ | Ages, blocked age, rounds, open findings, pending dependencies, lease and stale missions |
+| `workflow_attachment_manifest` | ✓ | Fail-closed image/PDF/text manifest by magic bytes (20 MiB, sha256); not ready while preview unconfirmed |
+| `workflow_mission_heartbeat` | | Renew a claim lease; a live lease cannot be stolen by another actor |
 
 ### Zero-wait delegation
 
@@ -171,6 +175,34 @@ path in every mission prompt, and enforced by a verifier checklist
 values anywhere). Full protocol, copy-paste connection prompt
 template, mission clause, and checklist:
 [docs/agent-delivery-protocol.md](docs/agent-delivery-protocol.md).
+
+## Sequence, rework, criteria, attachments (v0.3.0)
+
+Missions may declare `dependencies` (a dependent mission cannot start or
+finish until each dependency is `done` by a different verifier),
+typed `acceptance_criteria` evaluated mechanically at completion
+(`file_exists`, `report_sections_present`, `csv_schema_ok`,
+`claims_unverified_max`, `privacy_clean`, `links_ok`,
+`evidence_hashes_match`, `manual` with verifier note), and
+`attachments` validated fail-closed. Rejection
+(`in-verification → in-progress`) requires a verifier different from
+the producer plus structured `findings` (severity, location, expected,
+found, correction); rounds and open findings are tracked, and evidence
+changed after delivery blocks completion until resubmission. Claims are
+claim-ledger friendly: optional `claim_id` must stay consistent, and a
+verified claim whose source looks like a workspace path must exist
+there (preserved source). `operation_id` makes transitions idempotent,
+`expected_revision` prevents lost updates, every transition is
+appended to a transition log with actor and report hash, and claim
+leases with heartbeat mark stale work in `workflow_batch_health`.
+Operator-configured read-only roots
+(`GEMBRIDGE_COMPANION_READ_ROOTS=lib=/abs/path`) are referenced by
+alias (`lib:relative/path`) for reading libraries that must never be
+written or rolled back. `workflow_prompt_render` also renders generic
+role prompts (producer/verifier/delegate/handover) with interpolated
+values delimited as data, not instructions. Unknown tool arguments
+are rejected with the allowed list. Queue schema is version 2;
+version 0/1 queues migrate on load.
 
 ## Example flow
 

@@ -42,7 +42,7 @@ class Tanda0Tests(unittest.TestCase):
         path = self.root / "queue.json"
         q.save_json(path)
         raw = json.loads(path.read_text())
-        self.assertEqual(raw["schema_version"], 1)
+        self.assertEqual(raw["schema_version"], 2)
         self.assertEqual(raw["revision"], 1)
         for _ in range(3):
             loaded = BatchQueue.load_json(path)
@@ -55,7 +55,7 @@ class Tanda0Tests(unittest.TestCase):
         path = self.root / "queue.json"
         path.write_text(json.dumps({"queue_id": "q", "domain": "d",
                                     "batches": {}}))
-        self.assertEqual(BatchQueue.load_json(path).schema_version, 1)
+        self.assertEqual(BatchQueue.load_json(path).schema_version, 2)
         path.write_text(json.dumps({"schema_version": 99, "queue_id": "q",
                                     "domain": "d", "batches": {}}))
         with self.assertRaises(ValueError):

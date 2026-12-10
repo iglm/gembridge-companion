@@ -15,8 +15,10 @@ DOMAIN_WORDS = ("checkout-page", "streaming-platform", "fertilizer",
 class GenericTemplatesTests(unittest.TestCase):
     def test_registry_contents(self):
         self.assertEqual(list_templates(), sorted([
-            "refactor-with-tests", "review-pr", "fix-bug", "migration",
-            "onboarding", "release-check"]))
+            "apply-after-verification", "cold-review", "content-batch",
+            "csv-audit", "fix-bug", "migration", "onboarding",
+            "quota-handover", "refactor-with-tests", "release-check",
+            "research-with-sources", "review-pr", "verify-others-work"]))
 
     def test_no_domain_vocabulary(self):
         for tpl in get_generic_templates().values():
