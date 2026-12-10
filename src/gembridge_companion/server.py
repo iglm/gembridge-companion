@@ -40,6 +40,9 @@ from .inspector_tools import decimal_locale_guard, doi_syntax_check, link_integr
 from .delegate_tools import (build_delegation, compact_status, review_prompt,
                              validate_delegate_report)
 from .mission_queue.templates_generic import get_generic_templates, list_templates
+from .quota_tools import (PHASE_PROFILES, STATUS_TO_PHASE, estimate_tokens,
+                          invoice_summary, receipt as make_receipt,
+                          tool_profile)
 from .features import (age_seconds, attachment_entry, normalize_criteria,
                        normalize_dependencies, normalize_findings,
                        sha256_stream)
@@ -597,6 +600,145 @@ class Companion:
         """Move in-verification -> done; verifier must differ from producer."""
         return self._transition(args, MissionStatus.TERMINADA)
 
+
+    # -- quota-saving P0 --------------------------------------------------
+    def _quota_path(self):
+        return self.state_dir / "quota-ledger.json"
+
+    def _quota_entries(self):
+        path = self._quota_path()
+        if path.is_file():
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                return data.get("entries", []) if isinstance(data, dict) else []
+            except ValueError:
+                return []
+        return []
+
+    def _record_quota(self, mission_id, phase, category, tokens, measured=False):
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        with file_lock(self.state_dir / ".quota-ledger.json.lock"):
+            entries = self._quota_entries()
+            entries.append({"mission_id": mission_id, "phase": phase,
+                            "category": category, "tokens": int(tokens),
+                            "measured": bool(measured),
+                            "timestamp": utc_now_iso()})
+            tmp = self._quota_path().with_suffix(".tmp")
+            tmp.write_text(json.dumps({"entries": entries[-5000:]},
+                                      ensure_ascii=False), encoding="utf-8")
+            tmp.replace(self._quota_path())
+
+    def workflow_tool_profile(self, args):
+        phase = str(args.get("phase") or "")
+        if not phase and args.get("mission_id"):
+            queue = self._load_queue()
+            _, mission = self._find_mission(queue, str(args["mission_id"]),
+                str(args["batch_id"]) if args.get("batch_id") else None)
+            status = STATUS_INTERNAL_TO_EN.get(mission.status.value, mission.status.value)
+            phase = STATUS_TO_PHASE.get(status, "admin")
+        return tool_profile(TOOLS, phase or "admin")
+
+    def workflow_receipt(self, args):
+        return make_receipt(args.get("payload"),
+                            int(args.get("max_items") or 5),
+                            str(args.get("detail_path") or ""))
+
+    def workflow_quota_invoice(self, args):
+        mission_id = str(args.get("mission_id") or "")
+        for entry in args.get("record") or []:
+            if not isinstance(entry, dict):
+                raise ValueError("record entries must be objects")
+            self._record_quota(mission_id or str(entry.get("mission_id") or ""),
+                str(entry.get("phase") or "unknown"),
+                str(entry.get("category") or "manual"),
+                int(entry.get("tokens") or 0), bool(entry.get("measured")))
+        entries = [e for e in self._quota_entries()
+                   if not mission_id or e.get("mission_id") == mission_id]
+        verified = int(args.get("verified_deliverables") or 0)
+        if mission_id and not verified:
+            try:
+                queue = self._load_queue()
+                _, mission = self._find_mission(queue, mission_id,
+                    str(args["batch_id"]) if args.get("batch_id") else None)
+                if mission.status == MissionStatus.TERMINADA:
+                    verified = max(1, len(mission.deliverables))
+            except KeyError:
+                pass
+        summary = invoice_summary(entries, int(args.get("budget_tokens") or 0), verified)
+        return {"mission_id": mission_id or None, **summary,
+                "receipt": make_receipt(summary)}
+
+    def workflow_mission_preflight(self, args):
+        queue = self._load_queue()
+        batch_id, mission = self._find_mission(queue, str(args["mission_id"]),
+            str(args["batch_id"]) if args.get("batch_id") else None)
+        checks, errors = [], []
+        def check(name, ok, detail, next_call=""):
+            checks.append({"name": name, "ok": bool(ok), "detail": detail,
+                           "next_call": next_call})
+            if not ok: errors.append(f"{name}: {detail}")
+        check("deliverables_declared", bool(mission.deliverables),
+              f"{len(mission.deliverables)} declared",
+              "workflow_mission_create with deliverables")
+        pending = self._dependencies_done(queue, mission)
+        check("dependencies_done", not pending, f"pending={pending}",
+              "complete dependencies first")
+        check("not_blocked", mission.status != MissionStatus.BLOQUEADA,
+              STATUS_INTERNAL_TO_EN.get(mission.status.value, mission.status.value),
+              "workflow_blocker_inbox")
+        unconfirmed = [a["path"] for a in mission.attachments
+                       if a.get("preview_status") != "confirmed"]
+        check("attachments_preview_confirmed", not unconfirmed,
+              f"unconfirmed={unconfirmed}", "workflow_attachment_manifest")
+        missing_sources = []
+        for rel in args.get("source_paths") or []:
+            try:
+                if not self._workspace_path(str(rel)).exists():
+                    missing_sources.append(str(rel))
+            except ValueError:
+                missing_sources.append(str(rel))
+        check("sources_present", not missing_sources,
+              f"missing={missing_sources}", "add sources to workspace")
+        ready = not errors and mission.status == MissionStatus.LISTA
+        return {"mission_id": mission.mission_id, "batch_id": batch_id,
+                "status": STATUS_INTERNAL_TO_EN.get(mission.status.value, mission.status.value),
+                "ready_to_wake": ready, "checks": checks, "errors": errors,
+                "next_call": "workflow_mission_next claim=true" if ready else
+                    (checks[[c["ok"] for c in checks].index(False)]["next_call"] if errors else "wait for ready status"),
+                "receipt": make_receipt({"ok": ready, "errors": errors})}
+
+    def workflow_mission_dossier(self, args):
+        queue = self._load_queue()
+        batch_id, mission = self._find_mission(queue, str(args["mission_id"]),
+            str(args["batch_id"]) if args.get("batch_id") else None)
+        budget = min(max(int(args.get("token_budget") or 2000), 200), 20000)
+        data = _mission_dict(mission)
+        dossier = {
+            "mission_id": mission.mission_id, "batch_id": batch_id,
+            "title": data.get("title"), "objective": data.get("objective"),
+            "status": data.get("status"), "owner": mission.owner,
+            "phase": STATUS_TO_PHASE.get(data.get("status"), "admin"),
+            "deliverables": mission.deliverables,
+            "acceptance_criteria": mission.acceptance_criteria,
+            "dependencies_pending": self._dependencies_done(queue, mission),
+            "open_findings": [f for f in mission.findings if f.get("status") == "open"][:10],
+            "review_rounds": mission.review_rounds,
+            "attachments": mission.attachments,
+            "tool_profile": tool_profile(TOOLS, STATUS_TO_PHASE.get(data.get("status"), "admin")),
+            "preflight": self.workflow_mission_preflight(
+                {"mission_id": mission.mission_id, "batch_id": batch_id,
+                 "source_paths": args.get("source_paths") or []}),
+            "invoice": self.workflow_quota_invoice(
+                {"mission_id": mission.mission_id, "batch_id": batch_id}),
+            "session_rule": "disposable session: this dossier + workspace are the memory; do not rely on chat history",
+        }
+        dossier["dossier_sha256"] = hashlib.sha256(json.dumps(
+            dossier, ensure_ascii=False, sort_keys=True, default=str).encode()).hexdigest()
+        dossier["tokens_est"] = estimate_tokens(dossier)
+        dossier["token_budget"] = budget
+        dossier["within_budget"] = dossier["tokens_est"] <= budget
+        return dossier
+
     # -- blocker inbox / session resume ----------------------------------
     def workflow_blocker_inbox(self, args: Dict[str, Any]) -> Dict[str, Any]:
         inbox = build_blocker_inbox(self._load_queue())
@@ -1000,6 +1142,21 @@ TOOLS: list[Dict[str, Any]] = [
      "inputSchema": _schema({"mission_id": _STR, "batch_id": _STR,
                              "actor": _STR, "ttl_seconds": {"type": "integer"}},
                             ["mission_id", "actor"])},
+    {"name": "workflow_tool_profile", "readOnly": True,
+     "description": "Phase tool profile (claim/production/verification/delegate/admin): exact tools for the phase with schema-token estimate and saving vs all tools.",
+     "inputSchema": _schema({"phase": _STR, "mission_id": _STR, "batch_id": _STR})},
+    {"name": "workflow_receipt", "readOnly": True,
+     "description": "Compact receipt for any payload: verdict, counts, first failures, sha256, detail path and token estimates.",
+     "inputSchema": _schema({"payload": {"type": "object"}, "max_items": {"type": "integer"}, "detail_path": _STR})},
+    {"name": "workflow_quota_invoice", "readOnly": False,
+     "description": "Quota invoice per mission: optionally record measured/estimated token entries by phase/category, then totals, budget 80% alert and cost per verified deliverable.",
+     "inputSchema": _schema({"mission_id": _STR, "batch_id": _STR, "budget_tokens": {"type": "integer"}, "verified_deliverables": {"type": "integer"}, "record": {"type": "array", "items": {"type": "object"}}})},
+    {"name": "workflow_mission_preflight", "readOnly": True,
+     "description": "Deterministic preflight before waking an agent: deliverables declared, dependencies done, not blocked, attachment previews confirmed, sources present. ready_to_wake only when all pass and status is ready.",
+     "inputSchema": _schema({"mission_id": _STR, "batch_id": _STR, "source_paths": _STR_LIST}, ["mission_id"])},
+    {"name": "workflow_mission_dossier", "readOnly": True,
+     "description": "Compiled one-call dossier for a disposable session: objective, criteria, deliverables, pending dependencies, findings, phase tool profile, preflight, invoice, hash and token budget.",
+     "inputSchema": _schema({"mission_id": _STR, "batch_id": _STR, "token_budget": {"type": "integer"}, "source_paths": _STR_LIST}, ["mission_id"])},
 ]
 
 
@@ -1035,11 +1192,16 @@ class McpServer:
             elif method == "ping":
                 result = {}
             elif method == "tools/list":
+                phase = str(params.get("phase") or params.get("profile") or "")
+                names = PHASE_PROFILES.get(phase.lower()) if phase else None
+                if phase and names is None:
+                    raise ValueError(f"unknown phase {phase!r}")
+                selected = TOOLS if not names else [t for t in TOOLS if t["name"] in names]
                 result = {"tools": [
                     {"name": t["name"], "description": t["description"],
                      "inputSchema": t["inputSchema"],
                      "annotations": {"readOnlyHint": t["readOnly"]}}
-                    for t in TOOLS]}
+                    for t in selected]}
             elif method == "tools/call":
                 result = self._call_tool(params)
             else:
@@ -1082,6 +1244,14 @@ class McpServer:
         except Exception as exc:  # noqa: BLE001 - tool errors are results
             return {"content": [{"type": "text", "text": f"error: {exc}"}],
                     "isError": True}
+        mission_id = str(arguments.get("mission_id") or "")
+        if mission_id and name != "workflow_quota_invoice":
+            try:
+                self.companion._record_quota(
+                    mission_id, "tool", name,
+                    estimate_tokens(arguments) + estimate_tokens(payload))
+            except Exception:
+                pass  # invoice must never break the tool call
         return {"content": [{"type": "text",
                              "text": json.dumps(payload, ensure_ascii=False,
                                                 indent=2)}],

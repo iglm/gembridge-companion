@@ -114,3 +114,19 @@ before and after.
 3. Compiled dossier plus disposable sessions — the structural change.
 4. Incremental verification and wake-up preflight.
 5. P1 items, in the order the invoice justifies.
+
+## Implemented in v0.4.0 (P0)
+
+- `workflow_quota_invoice`: per-mission ledger (tool calls with a
+  `mission_id` are auto-recorded as estimates; measured entries can be
+  recorded explicitly), budget with 80% alert, cost per verified
+  deliverable.
+- `workflow_tool_profile` + `tools/list` with `phase`: claim (5 tools),
+  production (10), verification (8), delegate (3), admin (all). Estimated
+  schema saving vs all 35 tools: claim ~90%, production ~75%,
+  verification ~75%, delegate ~90% (chars/4 estimates; verify on invoice).
+- `workflow_receipt`: verdict, counts, first failures, hash, detail path.
+- `workflow_mission_dossier`: one-call compiled dossier for a disposable
+  session, with phase profile, preflight, invoice, hash and token budget.
+- `workflow_mission_preflight`: deterministic checks before waking an
+  agent; `ready_to_wake` only when all pass and status is ready.
