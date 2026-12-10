@@ -152,6 +152,22 @@ zero-token property holds when the waiting happens outside the model,
 which is the pattern this protocol is shaped for. Implemented
 clean-room for this companion (MIT, zero dependencies).
 
+## Delivery protocol: reports live in the workspace
+
+A chat reply is not a deliverable. Every agent connected to the
+workspace saves its full report as Markdown inside the workspace
+(e.g. `reports/<mission-id>/REPORT-<agent>-<YYYY-MM-DD>.md`),
+registers it in the companion leaving the mission `in-verification`,
+and answers the human with the exact path, the mission ID, and a
+one-line verdict — so the next agent reads the evidence directly
+instead of the human relaying copy-paste between chats. The rule is
+taught in the connection prompt itself, repeated with a concrete
+path in every mission prompt, and enforced by a verifier checklist
+(producer ≠ verifier, figures sourced or `[to verify]`, no secret
+values anywhere). Full protocol, copy-paste connection prompt
+template, mission clause, and checklist:
+[docs/agent-delivery-protocol.md](docs/agent-delivery-protocol.md).
+
 ## Example flow
 
 ```jsonc
