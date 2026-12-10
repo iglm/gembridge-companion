@@ -26,9 +26,9 @@ class InspectorTest(unittest.TestCase):
         self.assertFalse(decimal_locale_guard([p])["valid"])
         p2 = self.write("b.md", "Dosis 1,5 kg y 2,5 L")
         self.assertTrue(decimal_locale_guard([p2])["valid"])
-    def test_registry_23(self):
+    def test_registry_26(self):
         names = [t["name"] for t in TOOLS]
-        self.assertEqual(len(names), 23)
+        self.assertEqual(len(names), 26)
         for n in ("workflow_link_integrity_check", "workflow_doi_syntax_check",
                   "workflow_decimal_locale_guard"):
             self.assertIn(n, names)
