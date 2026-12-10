@@ -6,8 +6,8 @@ a mission queue with enforced state transitions and mandatory verification
 evidence, a blocker inbox, and context tools (budgeted context selection,
 checkpoint diff/rollback, session resume, CSV profiling), zero-wait
 delegation, a mechanical delivery gate for workspace reports, and
-quota-saving phase profiles, receipts, dossiers and ledgers (v0.5.0,
-41 tools).
+quota-saving phase profiles, receipts, dossiers and ledgers (v0.5.1 + verification lease,
+43 tools).
 
 It is an **independent companion, not a fork and not part of GemBridge**.
 GemBridge is the work of [mingzi206-gh](https://github.com/mingzi206-gh);
@@ -87,7 +87,7 @@ each entry has `command`, `args`, `env`, and optionally `cwd`):
 If you installed it with `pip` instead, use
 `"command": "gembridge-companion"` and drop the `--from …` arguments.
 
-Keep it in **Direct** mode (41 tools; use phase profiles to shrink further) and the tools appear to
+Keep it in **Direct** mode (43 tools; use phase profiles to shrink further) and the tools appear to
 cloud clients as `workflow-companion__workflow_mission_create`, etc.
 **Catalog** mode (`mcp_hub_search` + `mcp_hub_call`) also works.
 
@@ -146,7 +146,9 @@ root, and context selection skips secret-looking filenames (`.env*`,
 | `workflow_batch_health` | ✓ | Ages, blocked age, rounds, open findings, pending dependencies, lease and stale missions |
 | `workflow_attachment_manifest` | ✓ | Fail-closed image/PDF/text manifest by magic bytes (20 MiB, sha256); not ready while preview unconfirmed |
 | `workflow_mission_heartbeat` | | Renew a claim lease; a live lease cannot be stolen by another actor |
-| `workflow_tool_profile` | ✓ | Phase tool profile (claim 6 / production 12 / verification 10 / delegate 4 / admin 41) with schema-token estimate and saving vs all 41 tools |
+| `workflow_verification_claim` | | Claim/heartbeat the verification lease; producer can never claim own verification |
+| `workflow_verification_sweep` | | Reannounce expired/unclaimed verifications; escalate B-VERIFICATION-LEASE after N expiries |
+| `workflow_tool_profile` | ✓ | Phase tool profile (claim 6 / production 12 / verification 12 / delegate 4 / admin 43) with schema-token estimate and saving vs all 43 tools |
 | `workflow_receipt` | ✓ | Compact receipt for any payload: verdict, counts, first failures, sha256, detail path |
 | `workflow_quota_invoice` | | Per-mission quota ledger: record measured/estimated entries, totals, 80% budget alert, cost per verified deliverable |
 | `workflow_mission_preflight` | ✓ | Deterministic checks before waking an agent; `ready_to_wake` only when all pass and status is `ready` |

@@ -18,6 +18,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import sys
 import unicodedata
 from contextlib import contextmanager
@@ -433,6 +434,223 @@ class Companion:
             mission.record_event("heartbeat", f"Lease renewed by {actor}")
             return {"mission_id": mission.mission_id, "batch_id": batch_id, "claim_lease": mission.claim_lease}
 
+    # -- verification lease + escalation --------------------------------
+    # In-verification used to be a silent waiting room: announced to the
+    # verifier, but with no lease, no expiry and no escalation if nobody
+    # acted (2026-12-10: 12 missions waiting on one verifier). Now entering
+    # verification assigns a verifier (never the producer), claiming the
+    # verification takes a lease with heartbeat renewal, and a sweep
+    # reannounces expired or unclaimed verifications and escalates with a
+    # visible code after N expiries. Config via environment, overridable
+    # per call: GEMBRIDGE_COMPANION_DEFAULT_VERIFIER (default w-claude1),
+    # GEMBRIDGE_COMPANION_VERIFICATION_TTL_SECONDS (default 3600),
+    # GEMBRIDGE_COMPANION_VERIFICATION_MAX_REANNOUNCES (default 3 expiries
+    # before escalation).
+    @staticmethod
+    def _env_int(name: str, default: int) -> int:
+        try:
+            return int(os.environ.get(name) or default)
+        except (TypeError, ValueError):
+            return default
+
+    def _default_verifier(self) -> str:
+        return (os.environ.get("GEMBRIDGE_COMPANION_DEFAULT_VERIFIER")
+                or "w-claude1").strip()
+
+    def _verification_ttl(self, args) -> int:
+        raw = args.get("ttl_seconds") or self._env_int(
+            "GEMBRIDGE_COMPANION_VERIFICATION_TTL_SECONDS", 3600)
+        return min(max(int(raw), 60), 86400)
+
+    def _verification_max_reannounces(self, args) -> int:
+        raw = args.get("max_reannounces")
+        if raw is None:
+            raw = self._env_int(
+                "GEMBRIDGE_COMPANION_VERIFICATION_MAX_REANNOUNCES", 3)
+        return min(max(int(raw), 1), 10)
+
+    def _assign_verifier(self, mission, args) -> None:
+        """Assign verifier on entering in-verification; never the producer."""
+        candidate = str(
+            args.get("verifier_assignee_ref")
+            or args.get("verifier_assignee")
+            or (mission.parameters or {}).get("verifier_assignee_ref")
+            or mission.verifier_assignee
+            or self._default_verifier()).strip()
+        if candidate == mission.owner:
+            candidate = self._default_verifier()
+            if candidate == mission.owner:
+                candidate = ""
+        mission.verifier_assignee = candidate or None
+        mission.verification_lease = None
+        mission.verification_reannounces = 0
+        mission.verification_escalation = None
+        mission.verification_assigned_at = utc_now_iso()
+        mission.verification_last_announced_at = mission.verification_assigned_at
+        mission.record_event(
+            "verification_assigned",
+            f"Verification assigned to {mission.verifier_assignee or 'unassigned'}; "
+            "claim it with workflow_verification_claim.")
+
+    @staticmethod
+    def _clear_verification_lease(mission, why: str) -> None:
+        if mission.verification_lease:
+            mission.verification_lease = None
+            mission.record_event("verification_lease_cleared", why)
+
+    def workflow_verification_claim(self, args):
+        """Claim (or heartbeat-renew) the verification lease of a mission.
+
+        The producer can never claim verification of their own mission.
+        A live lease held by another verifier cannot be stolen; an expired
+        or absent lease can be claimed, becoming the new assignee. Claiming
+        clears any escalation record.
+        """
+        actor = str(args.get("verifier") or args.get("actor") or "").strip()
+        if not actor:
+            raise ValueError("verification claim requires 'verifier' (or 'actor')")
+        ttl = self._verification_ttl(args)
+        with self._transaction() as queue:
+            batch_id, mission = self._find_mission(
+                queue, str(args["mission_id"]),
+                str(args["batch_id"]) if args.get("batch_id") else None)
+            if mission.status != MissionStatus.EN_VERIFICACION:
+                raise ValueError(
+                    f"verification claim requires in-verification mission; "
+                    f"current status is {_mission_dict(mission)['status']}")
+            if actor == mission.owner:
+                raise ValueError(
+                    f"Producer '{mission.owner}' cannot claim verification "
+                    "of their own mission; a different verifier is required.")
+            lease = mission.verification_lease or {}
+            now_iso = utc_now_iso()
+            if (lease.get("owner") and lease["owner"] != actor
+                    and lease.get("expires_at", "") > now_iso):
+                raise ValueError(
+                    f"verification leased by {lease['owner']} "
+                    f"until {lease.get('expires_at')}")
+            renewing = lease.get("owner") == actor
+            mission.verification_lease = {
+                "owner": actor,
+                "claimed_at": lease.get("claimed_at") if renewing else now_iso,
+                "heartbeat_at": now_iso,
+                "expires_at": (datetime.now(timezone.utc)
+                               + timedelta(seconds=ttl)).isoformat()}
+            mission.verifier_assignee = actor
+            mission.verification_escalation = None
+            mission.record_event(
+                "verification_heartbeat" if renewing else "verification_claimed",
+                f"Verification lease {'renewed' if renewing else 'claimed'} "
+                f"by {actor} for {ttl}s.")
+            return {"mission_id": mission.mission_id, "batch_id": batch_id,
+                    "verifier_assignee": mission.verifier_assignee,
+                    "verification_lease": mission.verification_lease,
+                    "verification_reannounces": mission.verification_reannounces}
+
+    def _backup_queue_file(self, reason: str) -> Optional[str]:
+        """Dated backup of queue.json before a sweep writes. Caller holds
+        the queue lock (inside _transaction)."""
+        if not self.queue_path.is_file():
+            return None
+        stamp = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%SZ")
+        backup = self.state_dir / f"queue.json.bak-antes-{reason}-{stamp}"
+        shutil.copy2(self.queue_path, backup)
+        return str(backup)
+
+    def workflow_verification_sweep(self, args):
+        """Reannounce expired/unclaimed verifications; escalate after N.
+
+        Deterministic, zero-model sweep meant for the same cadence as the
+        claim-lease watchdog. A verification cycle expires when a claimed
+        lease passes its expiry, or when nobody claimed within the grace
+        window since the last announcement. Each expiry reannounces; at
+        max_reannounces expiries the mission escalates with visible code
+        B-VERIFICATION-LEASE (status stays in-verification so a verifier
+        claim recovers it immediately). Writes happen under the shared
+        queue lock with a dated backup first. dry_run reports only.
+        """
+        now_raw = str(args.get("now") or "").strip()
+        if now_raw:
+            now = datetime.fromisoformat(now_raw.replace("Z", "+00:00"))
+            if now.tzinfo is None:
+                now = now.replace(tzinfo=timezone.utc)
+        else:
+            now = datetime.now(timezone.utc)
+        now_iso = now.isoformat()
+        ttl = self._verification_ttl(args)
+        grace = min(max(int(args.get("grace_seconds") or ttl), 60), 86400)
+        max_reannounces = self._verification_max_reannounces(args)
+        dry_run = bool(args.get("dry_run"))
+        with self._transaction() as queue:
+            plan = []  # (mission, kind) kind: expired|unclaimed
+            waiting = []
+            for items in queue.batches.values():
+                for m in items:
+                    if m.status != MissionStatus.EN_VERIFICACION:
+                        continue
+                    lease = m.verification_lease or {}
+                    if lease.get("expires_at"):
+                        if lease["expires_at"] <= now_iso:
+                            plan.append((m, "expired"))
+                        else:
+                            waiting.append(m.mission_id)
+                        continue
+                    announced = (m.verification_last_announced_at
+                                 or m.verification_assigned_at
+                                 or m.updated_at)
+                    age = age_seconds(announced, now=now)
+                    if age is not None and age > grace:
+                        plan.append((m, "unclaimed"))
+                    else:
+                        waiting.append(m.mission_id)
+            backup = None
+            reannounced, escalated = [], []
+            if plan and not dry_run:
+                backup = self._backup_queue_file("verification-sweep")
+                for mission, kind in plan:
+                    mission.verification_reannounces += 1
+                    mission.verification_lease = None
+                    mission.verification_last_announced_at = now_iso
+                    entry = {"mission_id": mission.mission_id,
+                             "batch_id": mission.batch_id, "kind": kind,
+                             "verifier_assignee": mission.verifier_assignee,
+                             "reannounces": mission.verification_reannounces}
+                    if mission.verification_reannounces >= max_reannounces:
+                        mission.verification_escalation = {
+                            "code": "B-VERIFICATION-LEASE",
+                            "since": now_iso,
+                            "reannounces": mission.verification_reannounces,
+                            "unblocked_by": (mission.verifier_assignee
+                                             or self._default_verifier()),
+                            "reason": (f"verification {kind} "
+                                       f"{mission.verification_reannounces} "
+                                       "times without a verdict")}
+                        mission.record_event(
+                            "verification_escalated",
+                            "B-VERIFICATION-LEASE: verification "
+                            f"{kind} {mission.verification_reannounces} "
+                            "times; visible block until a verifier claims.")
+                        entry["code"] = "B-VERIFICATION-LEASE"
+                        escalated.append(entry)
+                    else:
+                        mission.record_event(
+                            "verification_reannounced",
+                            f"Verification {kind}; reannounce "
+                            f"{mission.verification_reannounces}/"
+                            f"{max_reannounces} to "
+                            f"{mission.verifier_assignee or 'unassigned'}.")
+                        reannounced.append(entry)
+            elif plan and dry_run:
+                reannounced = [{"mission_id": m.mission_id,
+                                "batch_id": m.batch_id, "kind": kind,
+                                "verifier_assignee": m.verifier_assignee,
+                                "reannounces": m.verification_reannounces + 1}
+                               for m, kind in plan]
+            return {"checked_at": now_iso, "dry_run": dry_run,
+                    "reannounced": reannounced, "escalated": escalated,
+                    "waiting": waiting, "backup": backup,
+                    "max_reannounces": max_reannounces, "grace_seconds": grace}
+
     def workflow_verification_pack(self, args):
         queue = self._load_queue()
         batch_id, mission = self._find_mission(queue, str(args["mission_id"]), str(args["batch_id"]) if args.get("batch_id") else None)
@@ -461,11 +679,21 @@ class Companion:
                     "open_findings": sum(1 for f in m.findings if f.get("status") == "open"),
                     "dependencies_pending": len(self._dependencies_done(queue, m)),
                     "lease_owner": lease.get("owner"), "lease_expires_at": lease.get("expires_at"),
+                    "verifier_assignee": m.verifier_assignee,
+                    "verification_lease_owner": (m.verification_lease or {}).get("owner"),
+                    "verification_lease_expires_at": (m.verification_lease or {}).get("expires_at"),
+                    "verification_reannounces": m.verification_reannounces,
+                    "verification_escalation_code": (m.verification_escalation or {}).get("code"),
                     "stale": bool(m.status == MissionStatus.EN_CURSO and (age_seconds(m.updated_at) or 0) > int(args.get("stale_seconds") or 86400))})
         return {"missions": rows, "total": len(rows),
                 "stale": [r["mission_id"] for r in rows if r["stale"]],
                 "blocked": [r["mission_id"] for r in rows if r["status"] == "blocked"],
-                "in_verification": [r["mission_id"] for r in rows if r["status"] == "in-verification"]}
+                "in_verification": [r["mission_id"] for r in rows if r["status"] == "in-verification"],
+                "verification_escalated": [r["mission_id"] for r in rows
+                                            if r["verification_escalation_code"]],
+                "verification_unclaimed": [r["mission_id"] for r in rows
+                                            if r["status"] == "in-verification"
+                                            and not r["verification_lease_owner"]]}
 
     # -- mission queue ---------------------------------------------------
     def workflow_mission_templates(self, args: Dict[str, Any]) -> Dict[str, Any]:
@@ -645,6 +873,12 @@ class Companion:
         queue.transition(batch_id, mission_id, target,
                          blocker_data=args.get("blocker"),
                          result_data=args.get("result"))
+        if target == MissionStatus.EN_VERIFICACION:
+            self._assign_verifier(mission, args)
+        elif previous == MissionStatus.EN_VERIFICACION:
+            self._clear_verification_lease(
+                mission, f"Verification lease cleared on leaving "
+                         f"in-verification towards {target.value}.")
         if op_id: mission.operation_ids.append(op_id)
         queue.transition_log.append({
             "timestamp": utc_now_iso(), "batch_id": batch_id,
@@ -1194,6 +1428,7 @@ class Companion:
         queue.transition(
             batch_id, mission.mission_id, MissionStatus.EN_VERIFICACION,
             result_data=result_data)
+        self._assign_verifier(mission, args)
         return {**compact_status(_mission_dict(mission)), "accepted": True,
                 "review_prompt": review_prompt(
                     mission.mission_id, batch_id, meta, report)}
@@ -1268,12 +1503,14 @@ TOOLS: list[Dict[str, Any]] = [
          "mission_id": _STR, "batch_id": _STR, "target_status": _STR,
          "blocker": _BLOCKER, "result": _RESULT, "verifier": _STR,
          "actor": _STR, "findings": _FINDINGS, "operation_id": _STR,
+         "verifier_assignee_ref": _STR,
          "expected_revision": {"type": "integer"}, "verifier_note": _STR},
          ["mission_id", "target_status"])},
     {"name": "workflow_mission_submit_verification", "readOnly": False,
      "description": "Submit an in-progress mission for verification. Structured evidence is mandatory and the delivery gate rejects chat-only delivery: declared deliverables must exist in the workspace and pass deterministic validators.",
      "inputSchema": _schema({"mission_id": _STR, "batch_id": _STR,
                              "result": _RESULT, "actor": _STR,
+                             "verifier_assignee_ref": _STR,
                              "operation_id": _STR,
                              "expected_revision": {"type": "integer"}},
                             ["mission_id", "result"])},
@@ -1390,6 +1627,19 @@ TOOLS: list[Dict[str, Any]] = [
      "inputSchema": _schema({"mission_id": _STR, "batch_id": _STR,
                              "actor": _STR, "ttl_seconds": {"type": "integer"}},
                             ["mission_id", "actor"])},
+    {"name": "workflow_verification_claim", "readOnly": False,
+     "description": "Claim or heartbeat-renew the verification lease of an in-verification mission (verifier + ttl_seconds). The producer can never claim verification of their own mission; a live lease held by another verifier cannot be stolen; claiming clears escalation B-VERIFICATION-LEASE.",
+     "inputSchema": _schema({"mission_id": _STR, "batch_id": _STR,
+                             "verifier": _STR, "actor": _STR,
+                             "ttl_seconds": {"type": "integer"}},
+                            ["mission_id"])},
+    {"name": "workflow_verification_sweep", "readOnly": False,
+     "description": "Deterministic verification-lease sweep for the watchdog cadence: reannounces expired or unclaimed verifications and escalates with visible code B-VERIFICATION-LEASE after max_reannounces expiries. Writes under the shared queue lock with a dated backup first; dry_run reports only.",
+     "inputSchema": _schema({"now": _STR,
+                             "ttl_seconds": {"type": "integer"},
+                             "grace_seconds": {"type": "integer"},
+                             "max_reannounces": {"type": "integer"},
+                             "dry_run": {"type": "boolean"}})},
     {"name": "workflow_tool_profile", "readOnly": True,
      "description": "Phase tool profile (claim/production/verification/delegate/admin): exact tools for the phase with schema-token estimate and saving vs all tools.",
      "inputSchema": _schema({"phase": _STR, "mission_id": _STR, "batch_id": _STR})},

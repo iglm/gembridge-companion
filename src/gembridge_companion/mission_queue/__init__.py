@@ -262,6 +262,16 @@ class MissionItem:
     findings: List[Dict[str, Any]] = field(default_factory=list)
     review_rounds: int = 0
     claim_lease: Optional[Dict[str, Any]] = None
+    # Verification lease (2026-12-10): who must verify, who claimed the
+    # verification and until when, how many times it was reannounced after
+    # expiring unclaimed/unfinished, and the visible escalation record once
+    # reannounces run out. All optional for backward-compatible queue files.
+    verifier_assignee: Optional[str] = None
+    verification_lease: Optional[Dict[str, Any]] = None
+    verification_reannounces: int = 0
+    verification_assigned_at: Optional[str] = None
+    verification_last_announced_at: Optional[str] = None
+    verification_escalation: Optional[Dict[str, Any]] = None
     attachments: List[Dict[str, Any]] = field(default_factory=list)
     read_roots: List[str] = field(default_factory=list)
     operation_ids: List[str] = field(default_factory=list)
@@ -301,6 +311,12 @@ class MissionItem:
             "findings": [dict(f) for f in self.findings],
             "review_rounds": self.review_rounds,
             "claim_lease": self.claim_lease,
+            "verifier_assignee": self.verifier_assignee,
+            "verification_lease": self.verification_lease,
+            "verification_reannounces": self.verification_reannounces,
+            "verification_assigned_at": self.verification_assigned_at,
+            "verification_last_announced_at": self.verification_last_announced_at,
+            "verification_escalation": self.verification_escalation,
             "attachments": [dict(a) for a in self.attachments],
             "read_roots": list(self.read_roots),
             "operation_ids": list(self.operation_ids),
@@ -335,6 +351,18 @@ class MissionItem:
             findings=[dict(f) for f in data.get("findings", []) if isinstance(f, dict)],
             review_rounds=int(data.get("review_rounds") or 0),
             claim_lease=data.get("claim_lease") if isinstance(data.get("claim_lease"), dict) else None,
+            verifier_assignee=(str(data["verifier_assignee"]).strip() or None)
+            if data.get("verifier_assignee") else None,
+            verification_lease=data.get("verification_lease")
+            if isinstance(data.get("verification_lease"), dict) else None,
+            verification_reannounces=int(data.get("verification_reannounces") or 0),
+            verification_assigned_at=(str(data["verification_assigned_at"])
+                                      if data.get("verification_assigned_at") else None),
+            verification_last_announced_at=(
+                str(data["verification_last_announced_at"])
+                if data.get("verification_last_announced_at") else None),
+            verification_escalation=data.get("verification_escalation")
+            if isinstance(data.get("verification_escalation"), dict) else None,
             attachments=[dict(a) for a in data.get("attachments", []) if isinstance(a, dict)],
             read_roots=[str(x) for x in data.get("read_roots", [])],
             operation_ids=[str(x) for x in data.get("operation_ids", [])],

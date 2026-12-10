@@ -59,7 +59,7 @@ class ConvertedTests(unittest.TestCase):
         names = {t["name"] for t in TOOLS}
         assert {"workflow_privacy_guard", "workflow_csv_schema_validate",
                 "workflow_claim_ledger_audit"} <= names
-        assert len(TOOLS) == 41
+        assert len(TOOLS) == 43
         c = Companion(state_dir=tmp_path / "s", workspace=tmp_path)
         (tmp_path / "x.md").write_text("limpio\n")
         assert c.workflow_privacy_guard({"paths": ["."]})["clean"] is True

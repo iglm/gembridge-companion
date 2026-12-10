@@ -21,6 +21,8 @@ PHASE_PROFILES: Dict[str, List[str]] = {
                    "workflow_quota_invoice", "workflow_receipt",
                    "workflow_delta_read", "workflow_retrieval_index"],
     "verification": ["workflow_verification_pack", "workflow_mission_dossier",
+                     "workflow_verification_claim",
+                     "workflow_verification_sweep",
                      "workflow_evidence_pack", "workflow_claims_validate",
                      "workflow_mission_transition",
                      "workflow_mission_complete", "workflow_receipt",
