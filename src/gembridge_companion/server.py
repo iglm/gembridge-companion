@@ -30,6 +30,8 @@ from .mission_queue import BatchQueue, MissionItem, MissionStatus
 from .batch_tools import claims_validate, evidence_pack, prompt_render
 from .quality_tools import claim_ledger_audit, csv_schema_validate, privacy_guard
 from .inspector_tools import decimal_locale_guard, doi_syntax_check, link_integrity_check
+from .delegate_tools import (build_delegation, compact_status, review_prompt,
+                             validate_delegate_report)
 from .mission_queue.templates_generic import get_generic_templates, list_templates
 
 # English status names exposed over MCP <-> internal state-machine values.
@@ -301,6 +303,102 @@ class Companion:
         return decimal_locale_guard(
             [self._workspace_path(str(x)) for x in (args.get("paths") or [])])
 
+    # -- zero-wait delegation (tanda 4, clean-room) -----------------------
+    def _find_mission(self, queue: BatchQueue, mission_id: str,
+                      batch_id: Optional[str]) -> tuple[str, MissionItem]:
+        batches = [batch_id] if batch_id else sorted(queue.batches)
+        for b_id in batches:
+            for m in queue.batches.get(b_id, []):
+                if m.mission_id == mission_id:
+                    return b_id, m
+        raise KeyError(f"mission {mission_id!r} not found"
+                       + (f" in batch {batch_id!r}" if batch_id else ""))
+
+    def workflow_delegate_prepare(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        """Create a delegated mission + compact dispatch prompt.
+
+        The host then stops: a watcher polls workflow_delegate_status
+        outside any model session, so waiting costs the host zero tokens.
+        """
+        batch_id = str(args.get("batch_id") or "delegated")
+        mission_id = str(args["mission_id"])
+        built = build_delegation(
+            mission_id=mission_id, batch_id=batch_id,
+            title=str(args.get("title") or ""),
+            objective=str(args.get("objective") or ""),
+            worker=str(args.get("worker") or ""),
+            verifier=str(args.get("verifier") or ""),
+            host=str(args.get("host") or "host"),
+            context_refs=list(args.get("context_refs") or []),
+            constraints=list(args.get("constraints") or []),
+            acceptance_checks=list(args.get("acceptance_checks") or []),
+            max_report_bytes=args.get("max_report_bytes"),
+            tool_prefix=str(args.get("tool_prefix") or "workflow__"))
+        queue = self._load_queue()
+        mission = MissionItem(
+            mission_id=mission_id, batch_id=batch_id,
+            template_id="delegate-zero-wait",
+            title=str(args["title"]), objective=str(args["objective"]),
+            parameters={"delegation": built["meta"]},
+            status=MissionStatus.LISTA, owner=built["meta"]["worker"],
+            verification_checks=built["meta"]["acceptance_checks"])
+        queue.add_mission(mission)
+        self._save_queue(queue)
+        return {"mission_id": mission_id, "batch_id": batch_id,
+                "status": "ready", "worker": built["meta"]["worker"],
+                "verifier": built["meta"]["verifier"],
+                "dispatch_prompt": built["dispatch_prompt"],
+                "wait_policy": built["wait_policy"]}
+
+    def workflow_delegate_status(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        """Tiny poll reply for a watcher; never dumps mission/history."""
+        queue = self._load_queue()
+        _, mission = self._find_mission(
+            queue, str(args["mission_id"]),
+            str(args["batch_id"]) if args.get("batch_id") else None)
+        return compact_status(_mission_dict(mission))
+
+    def workflow_delegate_report(self, args: Dict[str, Any]) -> Dict[str, Any]:
+        """Accept the worker's compact report; move to verification/blocked."""
+        queue = self._load_queue()
+        batch_id, mission = self._find_mission(
+            queue, str(args["mission_id"]),
+            str(args["batch_id"]) if args.get("batch_id") else None)
+        meta = (mission.parameters or {}).get("delegation")
+        if not meta:
+            raise ValueError(
+                "mission was not created by workflow_delegate_prepare; "
+                "use workflow_mission_submit_verification instead")
+        report = validate_delegate_report(
+            args.get("report"), int(meta["max_report_bytes"]))
+        if mission.status == MissionStatus.LISTA:
+            queue.transition(batch_id, mission.mission_id,
+                             MissionStatus.EN_CURSO)
+        if mission.status != MissionStatus.EN_CURSO:
+            raise ValueError(
+                f"delegate report requires ready/in-progress mission; "
+                f"current status is {_mission_dict(mission)['status']}")
+        mission.parameters["delegate_report"] = {
+            "bytes": report["_bytes"], "sha256": report["_sha256"],
+            "summary": report["summary"],
+            "files_changed": report["files_changed"]}
+        if report["outcome"] == "blocked":
+            queue.transition(batch_id, mission.mission_id,
+                             MissionStatus.BLOQUEADA,
+                             blocker_data=report["blocker"])
+            self._save_queue(queue)
+            return {**compact_status(_mission_dict(mission)),
+                    "accepted": True}
+        queue.transition(
+            batch_id, mission.mission_id, MissionStatus.EN_VERIFICACION,
+            result_data={"diff": report["diff"], "tests": report["tests"],
+                         "risks": report["risks"],
+                         "next_step": report["next_step"]})
+        self._save_queue(queue)
+        return {**compact_status(_mission_dict(mission)), "accepted": True,
+                "review_prompt": review_prompt(
+                    mission.mission_id, batch_id, meta, report)}
+
 
 def _schema(properties: Dict[str, Any], required: Optional[list] = None) -> Dict[str, Any]:
     return {"type": "object", "properties": properties,
@@ -410,6 +508,33 @@ TOOLS: list[Dict[str, Any]] = [
     {"name": "workflow_decimal_locale_guard", "readOnly": True,
      "description": "Flag documents mixing decimal comma and decimal point, a silent dose hazard. Reports, never rewrites.",
      "inputSchema": _schema({"paths": _STR_LIST}, ["paths"])},
+    {"name": "workflow_delegate_prepare", "readOnly": False,
+     "description": "Zero-wait delegation: create a mission for a remote worker with acceptance checks, a hard report byte cap and a compact dispatch prompt. The host then stops; a watcher polls status outside any model session, so waiting costs the host zero tokens.",
+     "inputSchema": _schema({
+         "mission_id": _STR, "batch_id": _STR, "title": _STR,
+         "objective": _STR, "worker": _STR, "verifier": _STR, "host": _STR,
+         "context_refs": _STR_LIST, "constraints": _STR_LIST,
+         "acceptance_checks": _STR_LIST,
+         "max_report_bytes": {"type": "integer"}, "tool_prefix": _STR},
+         ["mission_id", "title", "objective", "worker", "verifier",
+          "acceptance_checks"])},
+    {"name": "workflow_delegate_status", "readOnly": True,
+     "description": "Tiny poll reply for a delegated mission (status, wake_host, report digest/summary). Designed for a deterministic watcher/cron so the host model spends zero tokens waiting.",
+     "inputSchema": _schema({"mission_id": _STR, "batch_id": _STR},
+                            ["mission_id"])},
+    {"name": "workflow_delegate_report", "readOnly": False,
+     "description": "Worker submits the compact structured report (hard byte cap enforced); mission moves to in-verification with a cold-review prompt for the verifier, or to blocked with a coded blocker. Worker can never complete its own mission.",
+     "inputSchema": _schema({
+         "mission_id": _STR, "batch_id": _STR,
+         "report": {"type": "object",
+                    "description": "Compact report: outcome, summary, diff[], tests[], risks[], next_step, files_changed[], blocker{}",
+                    "properties": {"outcome": _STR, "summary": _STR,
+                                   "diff": _STR_LIST, "tests": _STR_LIST,
+                                   "risks": _STR_LIST, "next_step": _STR,
+                                   "files_changed": _STR_LIST,
+                                   "blocker": _BLOCKER},
+                    "required": ["summary"]}},
+         ["mission_id", "report"])},
 ]
 
 
