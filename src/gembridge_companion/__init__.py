@@ -4,5 +4,5 @@ Mission queue with enforced transitions and mandatory verification
 evidence, a blocker inbox, and context tools (selection, checkpoint
 diff/rollback, session resume, CSV profiling). Zero dependencies.
 """
-__version__ = "0.5.0"
+__version__ = "0.5.1"
 __all__ = ["__version__"]
