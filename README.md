@@ -60,6 +60,13 @@ claimed until each core passes that probe. Full map, the real failure
 behind each piece, and what is still missing:
 [docs/agent-operating-system.md](docs/agent-operating-system.md).
 
+The verification and governance mechanisms behind this operating
+system are packaged as a standalone toolkit:
+[agent-ops-verification](https://github.com/iglm/agent-ops-verification)
+— lease watchdog, signed-dictum closer, anti-stall protocol and
+RAM rule, by Lucas Mateo Tabares Franco. Author's website:
+https://lucasmateo.cloud
+
 ## Why
 
 Long agent sessions lose track of *what state each piece of work is in*,
