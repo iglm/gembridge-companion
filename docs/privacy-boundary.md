@@ -7,6 +7,16 @@ defines what may cross, what may cross only under conditions, and what
 never crosses. When in doubt, the boundary wins over convenience; a
 task can be re-run, but disclosed data cannot be undisclosed.
 
+
+> **Scope — read this first.** This companion is a **stdio MCP server**: it
+> has no HTTPS endpoint, no public hostname, no TLS certificate and no
+> pairing code of its own. Where this guide mentions HTTPS, hostnames,
+> certificates or pairing, that is the **host/gateway in front of it**
+> (for example GemBridge, which exposes the companion to remote clients
+> after you attach it through GemBridge's **Local MCP Hub**). If you run
+> the companion directly from a local stdio MCP client, skip the
+> hostname/certificate/pairing steps entirely — there is nothing to pair.
+
 ## Principles
 
 - **Minimum necessary.** A tool receives and returns only what the
@@ -95,8 +105,9 @@ If data crosses the boundary that should not have:
 4. **Notify** whoever owns the data or the decision, with the record.
 5. **Fix the cause**, not only the instance: scope, tool design, or
    procedure — whichever allowed the crossing.
-6. **Re-verify** with the innocuous probe and a fresh tool listing
-   before returning to `in-use`.
+6. **Re-verify** with the innocuous probe (`tools/list` plus
+   `workflow_mission_templates`; the companion has no status/version/
+   echo tool) and a fresh tool listing before returning to `in-use`.
 
 Do not minimize an incident in the record. The record is how the next
 operator learns where the boundary actually is.
