@@ -233,3 +233,14 @@ Layout: `src/gembridge_companion/` contains `mission_queue/`
 [MIT](LICENSE). GemBridge is MIT-licensed by mingzi206-gh; this companion
 is an independent MIT-licensed project and is not affiliated with
 GemBridge or its author.
+
+## Guides
+
+- [Connecting clients](docs/connecting-clients.md) — public hostname, pairing-code handling, harmless probe, tool-count formula.
+- [Agent delivery protocol](docs/agent-delivery-protocol.md) — reports live in the workspace.
+- [Lifecycle and blockers](docs/lifecycle-and-blockers.md)
+- [Cold review](docs/cold-review.md)
+- [Handover](docs/handover.md)
+- [Claims guide](docs/claims-guide.md)
+- [Privacy boundary](docs/privacy-boundary.md)
+- [Five-minute example](docs/five-minute-example.md)
