@@ -46,8 +46,8 @@ mechanical fix, not a re-do of the work.
 
 ## The gate is mechanical, not prose
 
-Since the delivery-gate release, the companion enforces this rule in
-code instead of trusting agents to remember it:
+Since **v0.2.0** (the delivery-gate release), the companion enforces
+this rule in code instead of trusting agents to remember it:
 
 - **Deliverables are declared at mission creation.** By default every
   mission gets a report deliverable at
@@ -81,6 +81,10 @@ code instead of trusting agents to remember it:
 - Mission: <mission-id> (batch <batch-id>)
 - Date: <YYYY-MM-DD>
 - Verdict: fit / minor fixes / fix before applying / not fit
+  (same scale as cold review: fit = approve, minor fixes = approve
+  with listed minor corrections, fix before applying = fix before
+  applying, not fit = reject; "cannot verify" has no equivalent here
+  and must be stated explicitly — see cold-review.md)
 
 ## Evidence
 - Files read or changed, with paths.
@@ -127,9 +131,11 @@ this chat does not count as delivered, because another agent must be
 able to read it directly from the workspace. Never write secrets,
 tokens, or pairing codes into the workspace or this chat.
 
-After connecting, run only a harmless read-only probe: list the
-available tools and list the companion's missions or templates,
-without creating, modifying, completing, or publishing anything.
+After connecting, run only a harmless read-only probe: `tools/list`
+plus `workflow_mission_templates` (or `workflow_mission_list`) —
+the companion has no status, version or echo tool, so do not probe
+for one — without creating, modifying, completing, or publishing
+anything.
 Report the total tool count, how many are native and how many come
 from the companion, and the result of the read call.
 ```
