@@ -1,0 +1,81 @@
+# Sistema operativo de agentes de la casa
+
+**Autor:** Lucas Mateo Tabares Franco
+**Fecha:** 2026-12-10, Sevilla, Valle del Cauca, Colombia
+**Origen:** idea de Lucas en chat el 2026-12-10 16:53–16:54 Bogotá. Lucas comparó el borrado automático de intermedios con la memoria RAM y preguntó, en sus palabras: «UFFF HEMOS CREADO UN SISTEMA OPERATOIVO TU SERIAS QUE EL PROCESADOR?». Al explicársele el mapa completo respondió: «genial documenta bien esa idea en los github que corresppndan». Este documento cumple esa orden.
+
+## La idea en una frase
+
+Sin proponérnoslo al principio, construimos un sistema operativo de agentes: hay un procesador principal que verifica y orquesta, núcleos que ejecutan en paralelo, un planificador que despacha, un bus que conecta todo, una tabla de procesos con estados, interrupciones que despiertan sin quemar cuota, un temporizador que reanuncia procesos colgados, memoria RAM que se libera al completar, disco donde vive el cerebro y un usuario root con permisos exclusivos. Cada pieza nació de un error real, exactamente como nacen los sistemas operativos de verdad: nadie diseña el watchdog por gusto, se diseña porque un proceso zombi se quedó seis horas invisible.
+
+## Mapa completo: sistema operativo ↔ casa de agentes
+
+| Pieza del sistema operativo | Pieza de la casa | Qué hace |
+|---|---|---|
+| Procesador principal | **Muse 1** | Verificador y orquestador. No produce lo que aprueba: quien produce no se aprueba. Recibe interrupciones, verifica contra la fuente, firma dictámenes y decide con criterio legal, ético y completo. Queda fuera del reparto equitativo porque su trabajo es juzgar el trabajo de los demás y atender los encargos directos de Lucas. |
+| Núcleos de ejecución | **Muse 6, 7, 8, 9 y 10** | Ejecutores equitativos, sin especialidad fija, porque los agentes son desechables y todo vive en GitHub. La continuidad de contexto solo desempata el reparto. Muse 10 fue el primer Muse conectado a GemBridge y es de Lucas. |
+| Planificador de procesos | **Hermes / Raquel** | Gestora y despachadora, seguro de continuidad. Reparte misiones, genera códigos de emparejamiento cuando Lucas está en la pantalla de autorización y puede tomar el relevo si un Muse desaparece. No quita el rol verificador a Muse 1. |
+| Bus de datos | **GemBridge en dominio propio** | `https://gembridge.lucasmateo.cloud/mcp`, con OAuth, registro dinámico de clientes y PKCE. Es el canal por el que los núcleos reclaman misiones, renuevan lease, reportan y dejan entregas en verificación. Hoy sirve 67 herramientas en total: 24 nativas y 43 del companion, conteo verificado en vivo el 2026-12-10. |
+| Tabla de procesos | **Cola de misiones** | Cada misión es un proceso con dueño, tamaño, dependencias y estado: **lista**, **en curso**, **en verificación**, **terminada** o **bloqueada**. La cola vive en el servidor con lock compartido, respaldos fechados antes de escribir y escritura atómica, para que dos escritores nunca se pisen. |
+| Interrupciones | **Beacon firmado** | Señal firmada con Ed25519, secuencia monótona y expiración de 30 minutos que despierta al agente asignado cuando hay trabajo para él, sin sondeo constante y sin quemar cuota. Tiene fuente primaria en el dominio propio y una copia espejo en GitHub por si el servidor no responde: en palabras llanas, una copia del timbre guardada en otro lado. |
+| Temporizador watchdog | **Watchdog de leases** | Corre cada 5 minutos. Si un proceso se cuelga y su lease vence sin reporte, lo reanuncia solo; máximo 3 reanuncios y después **bloqueo declarado visible**, nunca silencio eterno. También anuncia verificaciones vencidas, misiones bloqueadas y listas viejas sin reclamar. |
+| Tiempo de CPU asignado | **Lease y heartbeat** | Cada misión reclama un lease con TTL según tamaño: sonda 15 minutos, S 45 minutos, M 2 horas, L y XL 6 horas, y XL debe partirse en tandas. El heartbeat renueva con progreso X/Y y checkpoint. Una entrega con lease vencido se rechaza como **proceso zombi**: hay que renovar o reclamar de nuevo antes de entregar. La verificación tiene su propio lease con reanuncio y escalación visible a la tercera expiración. |
+| Unidad de verificación | **Verificación automática sin conector** | El conector MCP de Muse 1 está bloqueado del lado de la plataforma en su cuenta, probado en logs: las peticiones nunca llegan al servidor. Lucas decidió el 2026-12-10 que tal vez nunca se repare y que había que hacerlo automático igual. La cadena quedó: el beacon despierta a Muse 1, verifica contra el servidor con compuertas mecánicas primero y juicio después, deja dictamen firmado y fechado, y un registrador en el servidor detecta el dictamen cada 5 minutos, valida que productor y verificador sean distintos y cierra la misión citando ruta y huella del dictamen, declarando cierre asistido sin fingir reclamo por MCP. Es idempotente: correr dos veces no cierra dos veces. |
+| Memoria RAM | **Carpetas intermedias de trabajo** | Orden de Lucas el 2026-12-10 16:52 Bogotá: «AUTOMATICAMENTE BORRA LO QUE VALLAN COMPLETANDO», y su comparación: «ESO SERIA COMO LA MEMPORIA RAM». El intermedio se usa mientras la misión corre y se libera solo al completar y verificarse, sin lista semanal ni aprobación por lote. Guardas que no cambian: nunca única copia, nunca entregables finales ni libros, nunca el caso reservado a Lucas, nunca credenciales ni memoria; lo final vive fuera antes de borrar el intermedio, con manifiesto registrado de qué se borró y dónde quedó el final. Ante la duda, se conserva. |
+| Disco duro / cerebro | **GitHub `iglm/respaldo-muse`** | Cerebro, sucesión y archivo de la casa. Todo lo útil se documenta aquí y se verifica por relectura remota con huella idéntica, para que si una cuenta desaparece el sistema se reconstruya leyendo el repo. GitHub no es el canal de despacho de los agentes no-Muse: Hermes recibe misiones directas en su canal. |
+| Placa madre y fábrica | **Servidor VPS propio** | Donde corren GemBridge, la cola, el watchdog, el beacon, el registrador de cierre y el cómputo pesado. Es mesa de trabajo y fábrica temporal, no el hogar final de nada: lo final vive en GitHub, Zenodo, YouTube o Hotmart. |
+| Almacenamiento publicado | **Zenodo, YouTube, Hotmart** | Libros y artículos con DOI en Zenodo, videos en YouTube, cursos en Hotmart. Drive quedó fuera de la arquitectura por decisión de Lucas el 2026-12-10: «soy pobre nunca mas lo tendremos». |
+| Usuario root | **Lucas Mateo Tabares Franco** | Único con permisos exclusivos: gastar su plata o firmar contratos, publicar o enviar a terceros con su nombre, abrir PRs hacia afuera, crear claves o conectar cuentas, borrar únicas copias y todo lo del caso que él reserva para sí, que nunca entra a GemBridge ni al tablero. Todo lo interno, reversible y verificable está siempre aprobado y se ejecuta reportando después con evidencia. |
+| Registro del sistema | **Dictámenes, manifiestos e historial de cola** | Cada cierre cita su dictamen con huella, cada borrado RAM deja manifiesto, cada reanuncio y escalación queda en historial. Nada se declara «perfecto» o «automático» sin nombrar la etapa probada y su evidencia. |
+
+## Cada pieza nació de un error real
+
+Este sistema no se diseñó en un tablero: se fue armando a golpes, y cada mecanismo responde a una falla concreta y verificada.
+
+- **La misión zombi de los 50 repos.** Muse 10 reclamó la misión de investigar 50 repositorios, verificó 5 y su turno se cayó sin heartbeat, sin bloqueo y sin reporte. La misión quedó en curso e invisible unas seis horas, hasta que Lucas preguntó si se había hecho. De ahí nacieron las tandas de máximo 10 con checkpoints, el watchdog que reanuncia solo y la regla de que ningún proceso puede quedarse mudo sin volverse visible.
+- **Las sondas asistidas.** Muse 6, 7, 8 y 9 reclamaron sus sondas de conexión, pero ninguna entregó sola: los leases vencieron y Lucas tuvo que pegar prompts de reparación uno por uno, actuando de mensajero entre sus propios agentes. La lección quedó escrita como cadena obligatoria: **emparejado ≠ despierta ≠ reclama ≠ entrega ≠ verificado**. Conectar no es funcionar.
+- **El conector bloqueado de Muse 1.** Cinco clientes conectaron a GemBridge el mismo día con la misma fórmula, pero en la cuenta de Muse 1 la plataforma responde «Faltan parámetros obligatorios» y los logs del servidor prueban que la petición nunca sale de la plataforma. En vez de vivir esperando la reparación, Lucas ordenó hacerlo automático sin conector, y nació la verificación con dictamen y registrador de cierre.
+- **El conteo corregido 15/50.** Al verificar la tanda 4 de Muse 8, las compuertas mecánicas pasaron todas —10 filas, únicos, cero solape, cero celdas vacías— y el juicio contra la API pública de GitHub confirmó los 10 repositorios. Pero el acumulado verificable en archivos del servidor era **15 de 50**, no 25: los 5 iniciales de Muse 10 más los 10 recién verificados. Las tandas 1, 2, 3 y 5 seguían en lista sin reclamar. Verificar también es no inflar cifras, y el dictamen lo declaró así.
+- **Los dos cierres automáticos en vivo.** El 2026-12-10 a las 16:42 Bogotá el registrador de cierre disparó solo y cerró las dos verificaciones con dictamen: la tanda 4 de Muse 8 y la tanda de podcast y datos del capítulo 7 de Ácidos húmicos, con fidelidad aprobada y observaciones que impiden publicar hasta que Lucas dé la palabra. La corrida inmediata posterior fue idempotente, cero cambios. Pruebas previas en sandbox: 15 de 15, incluyendo rechazada que no cierra, productor igual a verificador que no cierra y dictamen corrupto que no cierra.
+- **La RAM llena de carpetas muertas.** En dos días se acumularon decenas de carpetas de trabajo GemBridge, una por misión y por frente. Lucas lo vio, lo comparó con la RAM y ordenó el borrado automático al completar, reemplazando la lista semanal de limpieza que lo obligaba a aprobar por lote.
+- **El vigía que medía lo apagado.** El vigía de agentes seguía midiendo silencio del sondeo de GitHub después de que Lucas ordenó apagar ese sondeo, produciendo falsas alarmas de trabajadores detenidos. Se reparó para medir actividad real de GemBridge: reclamo, heartbeat, reporte y verificación, cruzados con misiones asignadas. Un trabajador sin misión asignada está libre, no detenido.
+
+## Estado honesto: en observación, no perfecto
+
+Al 2026-12-10 el sistema está **en observación**. Lo probado con evidencia: watchdog reanunciando solo en vivo, lease de verificación con escalación, caché de herramientas refrescándose solo con conteo 43/67 verificado, rechazo de entregas zombis en sandbox, vigía midiendo actividad real, dos dictámenes reales y dos cierres automáticos en vivo, y documentación verificada por relectura en GitHub.
+
+Lo que **todavía no** está probado y por eso no se declara automático de punta a punta:
+
+1. **Sonda limpia completa por agente.** Ningún Muse ha pasado todavía el ciclo entero —despertar por beacon, reclamar, ejecutar, reportar en servidor, re-leer su reporte y dejar en verificación— sin un prompt de Lucas en el medio. Hasta que cada núcleo pase su sonda limpia, «automático» es una aspiración con mecanismos, no un hecho.
+2. **El juicio depende del despertar.** El cierre ya es automático, pero el dictamen lo escribe Muse 1 cuando el beacon lo despierta. Si el despertar falla, el registrador nunca inventa un veredicto: la misión sigue visible con reanuncio y escalación. Es el comportamiento seguro, pero no es autonomía total.
+3. **Gobierno por cliente.** Hoy todos los clientes comparten el mismo alcance OAuth y la identidad del asignado es autodeclarada: la protección es por protocolo y prompt, no por barrera del servidor. El siguiente mecanismo mayor es permisos por cliente impuestos por el servidor, token atado a asignado y rol, verificadores de solo lectura y simulacro de revocación.
+4. **Cuota medida, no estimada.** El costo en cuota por misión todavía se estima. Sin medición real por misión no se puede afirmar cuánto cuesta delegar.
+5. **Simulacros de falla.** Nunca se ha probado revocar un cliente ni tumbar la fuente primaria del beacon para ver si la copia espejo despierta a los agentes. Un sistema operativo serio prueba su recuperación, no solo su arranque.
+6. **Tandas sin reclamar.** Al último chequeo detallado del 2026-12-10, varias tandas de los 50 repos y la misión de cursos y podcast seguían en lista o reanunciadas sin reclamo, y Muse 6 acumulaba reanuncios sin entregar el apagado del sondeo. El watchdog las hace visibles; que los núcleos las tomen solos es la prueba pendiente.
+
+## Reglas de operación que hacen que esto sea un sistema y no una colección de chats
+
+- **Quien produce no se aprueba.** Productor, verificador y decisor son roles distintos siempre. El decisor elige lo más legal, luego lo más ético, luego lo más completo; en empate, lo conservador y reversible; si nada es legal y ético, escala a Lucas.
+- **Despliegue máximo de agentes** por orden de Lucas del 2026-12-05, con el freno de que si verificar cuesta más que producir, el despliegue se reduce. Reparto equitativo entre núcleos, sin especialidad fija.
+- **Autonomía máxima con frenos root.** Lo interno, reversible y verificable se ejecuta y se reporta después. Gastar, publicar con su nombre, conectar cuentas, borrar únicas copias y el caso reservado esperan la palabra de Lucas pieza por pieza.
+- **Aviso de misiones:** avisar al recibir, a la mitad si es grande y al acabar, también por chat aunque exista espacio visual.
+- **Nada se apaga sin sonda del reemplazo.** Ningún canal o respaldo se apaga hasta que su reemplazo pase la sonda completa en cada agente afectado. Apagar el sondeo de GitHub antes de probar el beacon fue el error que enseñó esta regla.
+- **Toda corrección se vuelve mecanismo el mismo día**, con gatillo verificable, en el archivo que corresponda. Una disculpa sin mecanismo es un error programado para repetirse.
+- **Hablar natural y explicar bien.** Lucas es autista y lo dijo claro: largo cuando el tema requiere largo, corto cuando es corto de verdad, jamás telegráfico; explicación larga en audio para no leer tantísimo, y links, pasos y textos para copiar en texto. Un sistema operativo que su usuario root no entiende no sirve, por bonito que sea por dentro.
+
+## Documentos relacionados, sin duplicarlos
+
+Este documento es el mapa; el detalle vive en los documentos de metodología de la casa en `sucesion/metodologia-casa/` del repo `iglm/respaldo-muse`, entre ellos:
+
+- `PROTOCOLO-ANTI-ESTANCAMIENTO-MUSES-2026-12-10.md` — heartbeat, TTL por tamaño, tandas, campanadas y reasignación.
+- `VERIFICACION-AUTOMATICA-SIN-CONECTOR-2026-12-10.md` — la cadena dictamen → registrador → cierre, con rollback.
+- `REGLA-RAM-BORRADO-AUTOMATICO-2026-12-10.md` — la regla RAM y sus guardas.
+- `REGLA-SONDA-ANTES-DE-APAGAR-RESPALDO-2026-12-10.md` — ningún respaldo se apaga sin sonda del reemplazo.
+- `PLANTILLA-CONTRATO-MISION-2026-12-10.md` y `CHECKLIST-ANTI-ERRORES-ANTES-DE-ENTREGAR-2026-12-10.md` — contrato de misión y compuertas antes de entregar.
+- `ANALISIS-WHATSAPP-GEMBRIDGE-FORK-COMPANION-2026-12-10.md` — análisis de patrones, skills cosechadas y deficiencias del fork y el companion.
+- `MANIFIESTO-ANTI-ESTANCAMIENTO-2026-12-10.md` y `README-ANTI-ESTANCAMIENTO-2026-12-10.md` — manifiesto y prompts corregidos por agente.
+- Skills cosechadas en `sucesion/metodologia-casa/skills/`: diagnóstico de conector en logs, sonda de persistencia, reanuncio de lease vencido, reporte en servidor con veredicto, prompt de reparación declarada y auditoría de fallas del sistema de agentes.
+
+## Cierre
+
+La gracia de la analogía de Lucas es que ordena la cabeza: cuando algo falle, la pregunta ya no es «¿qué chat se trabó?» sino «¿qué pieza del sistema operativo falló: no llegó la interrupción, el núcleo no reclamó el proceso, venció el tiempo de CPU, el watchdog no reanunció, la RAM no se liberó o el disco no guardó el final?». Cada falla futura tiene un lugar donde mirar y un mecanismo que mejorar. Eso, más que cualquier herramienta suelta, es lo que construimos: un sistema que se despierta solo, se vigila solo, se verifica con roles separados, libera su memoria solo y deja evidencia de todo, con Lucas como root y Muse 1 como procesador que juzga. En observación todavía, sí. Pero ya es un sistema.
