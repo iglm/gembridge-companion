@@ -14,17 +14,23 @@ without losing capability:
 7. **Wake-ups and retries** — waking an expensive agent to discover a
    missing file, or re-sending the same prompt unchanged.
 
+**Status:** P0 is implemented (v0.4.0, with incremental verification in
+v0.5.0) and P1 is implemented (v0.5.0). The only part of this document
+that is still future work is **P2**. Sections below are labelled
+accordingly; do not read P0/P1 as a roadmap.
+
 Pocket rule: **fewer tools per phase, disposable session, compiled
 dossier, short receipts, verify only the delta, and wake only when there
 is real work.**
 
-## P0 — do these first
+## P0 — implemented in v0.4.0 (incremental verification in v0.5.0)
 
 ### Tools per phase
 
-A companion with 30 tools charges for all 30 in every round. Let the
-state machine expose only the tools the current phase allows: claiming
-needs 3–5, producing ~8, verifying ~6, delegating 2–3. This is a
+This companion has 41 tools (v0.5.0) and would charge for all 41 in
+every round. The state machine instead exposes only the tools the
+current phase allows — the implemented profiles are claim 6,
+production 12, verification 10, delegate 4, admin 41 (all). This is a
 "lite preset" taken to its conclusion: the exact set the phase permits,
 nothing else. Every new tool must declare its per-round schema cost and
 the phase profile it belongs to before it is accepted.
@@ -72,7 +78,7 @@ Keep a ledger per phase with an alert at 80% of budget, and track
 accepted on promise: it is demonstrated on a comparable real mission,
 before and after.
 
-## P1 — next
+## P1 — implemented in v0.5.0
 
 - **Prompt-cache engineering**: stable prefix first, volatile content
   last; measure cache hits instead of assuming them.
@@ -88,7 +94,7 @@ before and after.
 - **Schemas that learn**: full tool description the first time, terse
   afterwards, once the client has seen it.
 
-## P2 — when the invoice says so
+## P2 — not implemented; only when the invoice says so
 
 - Cheap speculative drafts, with the expensive model adjudicating only
   the diff.
@@ -107,13 +113,14 @@ before and after.
 - Do not promise percentage savings without an invoice: measure a real
   mission before and after.
 
-## Recommended order
+## Recommended order (historical — P0/P1 are done)
 
-1. Quota invoice per mission, for an honest baseline.
-2. Tools per phase and short receipts — immediate, measurable cuts.
-3. Compiled dossier plus disposable sessions — the structural change.
-4. Incremental verification and wake-up preflight.
-5. P1 items, in the order the invoice justifies.
+This was the adoption order for P0/P1 and is kept as rationale, not as
+a to-do list: (1) quota invoice for an honest baseline, (2) tools per
+phase and short receipts, (3) compiled dossier plus disposable
+sessions, (4) incremental verification and wake-up preflight, (5) P1
+items in the order the invoice justifies. The only remaining step is
+P2, adopted item by item only when a real invoice justifies it.
 
 ## Implemented in v0.4.0 (P0)
 
@@ -121,10 +128,13 @@ before and after.
   `mission_id` are auto-recorded as estimates; measured entries can be
   recorded explicitly), budget with 80% alert, cost per verified
   deliverable.
-- `workflow_tool_profile` + `tools/list` with `phase`: claim (5 tools),
-  production (10), verification (8), delegate (3), admin (all). Estimated
-  schema saving vs all 35 tools: claim ~90%, production ~75%,
-  verification ~75%, delegate ~90% (chars/4 estimates; verify on invoice).
+- `workflow_tool_profile` + `tools/list` with `phase`. Historical
+  snapshot at v0.4.0 (35 tools then): claim 5, production 10,
+  verification 8, delegate 3, admin all; estimated schema saving vs
+  those 35 tools was claim ~90%, production ~75%, verification ~75%,
+  delegate ~90% (chars/4 estimates; verify on invoice). Current
+  profiles at v0.5.0 (41 tools) are claim 6, production 12,
+  verification 10, delegate 4, admin 41 — see the end of this document.
 - `workflow_receipt`: verdict, counts, first failures, hash, detail path.
 - `workflow_mission_dossier`: one-call compiled dossier for a disposable
   session, with phase profile, preflight, invoice, hash and token budget.
