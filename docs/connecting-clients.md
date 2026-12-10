@@ -5,7 +5,17 @@ connection is healthy, and diagnose the failures that occur most often.
 All values are placeholders; substitute the deployment's real values at
 connection time, and never commit real values back into this document.
 
-## Prerequisites
+
+> **Scope — read this first.** This companion is a **stdio MCP server**: it
+> has no HTTPS endpoint, no public hostname, no TLS certificate and no
+> pairing code of its own. Where this guide mentions HTTPS, hostnames,
+> certificates or pairing, that is the **host/gateway in front of it**
+> (for example GemBridge, which exposes the companion to remote clients
+> after you attach it through GemBridge's **Local MCP Hub**). If you run
+> the companion directly from a local stdio MCP client, skip the
+> hostname/certificate/pairing steps entirely — there is nothing to pair.
+
+## Prerequisites (host/gateway side)
 
 - The companion service is running and reachable from the network the
   client will use.
@@ -94,12 +104,12 @@ A good probe has all of these properties:
   with no interpretation needed.
 - **Cheap.** It completes in seconds and costs nothing to repeat.
 
-Examples of suitable probes, depending on what the service exposes:
-
-- List the available tools and confirm the list is non-empty.
-- Call a status or version tool and confirm it answers.
-- Call an echo-style tool with a fixed string such as `probe` and
-  confirm the same string comes back.
+The companion has **no status, version or echo tool** — do not probe for
+one. The concrete harmless probe for this companion is: `tools/list`
+(non-empty; 41 companion tools in admin/all mode at v0.5.0, fewer under a
+phase profile) plus one read-only call such as
+`workflow_mission_templates` (or `workflow_mission_list`). Both change
+nothing and send no file contents.
 
 If the probe fails, stop. Do not escalate to real tasks "to see if
 those work"; diagnose with the error table below first. A failed probe
