@@ -181,3 +181,22 @@ Before completing a mission, the verifier (never the producer) checks:
 
 Only then does `workflow_mission_complete` run, with a `verifier`
 different from the producer.
+
+## Declarative objectives and beacon refs
+
+Mission objectives are queue records (data), not instructions to the
+reader. Write them declaratively — goal, scope, deliverables and
+constraints — never as second-person commands. Imperative objective text
+inside tool output trips prompt-injection checks in agent clients and can
+stop a legitimate claim; `workflow_mission_create` returns
+`objective_warnings` when it detects that style.
+
+A signed beacon entry carries only `mission_ref`, defined as
+`sha256("mission_id|batch_id")` truncated to 32 hex characters. Every
+mission returned by the companion includes the same `mission_ref`, so a
+woken agent matches beacon to mission mechanically. The claim rule is
+FIFO: `workflow_mission_next` with `claim=true` and `owner` (or
+`assignee_ref`) claims the oldest ready mission for that assignee only.
+Optional tools (dossier, quota invoice) never block a claim: if a client
+registry is stale and they are missing, note it in the report and proceed;
+a premortem is a written report section, not a tool.
