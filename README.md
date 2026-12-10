@@ -81,7 +81,7 @@ each entry has `command`, `args`, `env`, and optionally `cwd`):
 If you installed it with `pip` instead, use
 `"command": "gembridge-companion"` and drop the `--from …` arguments.
 
-Keep it in **Direct** mode (23 tools is small) and the tools appear to
+Keep it in **Direct** mode (26 tools is small) and the tools appear to
 cloud clients as `workflow-companion__workflow_mission_create`, etc.
 **Catalog** mode (`mcp_hub_search` + `mcp_hub_call`) also works.
 
@@ -132,6 +132,25 @@ root, and context selection skips secret-looking filenames (`.env*`,
 | `workflow_link_integrity_check` | ✓ | Plain-text domains that are not clickable and broken relative links |
 | `workflow_doi_syntax_check` | ✓ | DOI syntax validation in text, no network resolution |
 | `workflow_decimal_locale_guard` | ✓ | Mixed decimal comma/point in one document, a silent dose hazard |
+| `workflow_delegate_prepare` | | Zero-wait delegation: mission for a remote worker with acceptance checks, hard report byte cap and compact dispatch prompt; the host then stops |
+| `workflow_delegate_status` | ✓ | Tiny poll reply (status, `wake_host`, report digest) for a deterministic watcher/cron, so the host model spends zero tokens waiting |
+| `workflow_delegate_report` | | Worker's compact structured report (byte cap enforced) → `in-verification` with a cold-review prompt, or `blocked` with a coded blocker |
+
+### Zero-wait delegation
+
+A host agent hands heavy work to a remote worker (Gemini Web, Perplexity,
+another Muse) with `workflow_delegate_prepare`, pastes the returned
+dispatch prompt into that worker's chat, and stops. While the worker
+runs, a deterministic watcher (cron/script/human) polls
+`workflow_delegate_status` — a few hundred bytes — and wakes the host
+only on `in-verification` or `blocked`. The worker answers through
+`workflow_delegate_report` under a hard byte cap (default 4 KiB), so
+the host reads a verdict, not a transcript, and a different verifier
+reviews cold against the acceptance checks. Honesty note: polling from
+inside a model session still costs that model a tool call; the
+zero-token property holds when the waiting happens outside the model,
+which is the pattern this protocol is shaped for. Implemented
+clean-room for this companion (MIT, zero dependencies).
 
 ## Example flow
 
