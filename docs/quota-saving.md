@@ -1,0 +1,116 @@
+# Quota saving: the seven taxes every mission pays
+
+Slimming the tool list is only the first tax cut. A mission routed through
+an MCP gateway pays seven taxes on every round, and each one can be cut
+without losing capability:
+
+1. **Tool schemas** — every exposed tool charges rent in every round.
+2. **Conversation history** — a long chat is re-sent whole each turn, so
+   cost grows with the square of the turns.
+3. **Whole-file reads** — reading an entire file to use one function.
+4. **Long tool results** — verbose outputs the model must re-read.
+5. **Round trips** — each extra call re-pays all the other taxes.
+6. **Re-verification** — judging again what did not change.
+7. **Wake-ups and retries** — waking an expensive agent to discover a
+   missing file, or re-sending the same prompt unchanged.
+
+Pocket rule: **fewer tools per phase, disposable session, compiled
+dossier, short receipts, verify only the delta, and wake only when there
+is real work.**
+
+## P0 — do these first
+
+### Tools per phase
+
+A companion with 30 tools charges for all 30 in every round. Let the
+state machine expose only the tools the current phase allows: claiming
+needs 3–5, producing ~8, verifying ~6, delegating 2–3. This is a
+"lite preset" taken to its conclusion: the exact set the phase permits,
+nothing else. Every new tool must declare its per-round schema cost and
+the phase profile it belongs to before it is accepted.
+
+### Disposable session, durable state
+
+If mission state lives in the queue and the workspace, the chat is
+disposable. Each wake-up starts a fresh session with only the dossier
+(below), instead of dragging an ever-growing history. The workspace and
+the queue are the memory; the conversation is not.
+
+### Compiled dossier in one call
+
+On claim, the companion hands over one compiled folder: objective,
+acceptance criteria, exact report path, blockers, the exact source
+fragments needed, hashes, and what changed since the last round — with a
+token budget and hash-based caching. One call to claim, one call to
+deliver. Every extra round re-pays all seven taxes.
+
+### Receipts with a budget
+
+Tool results should be short cards: verdict, counts, first failures, a
+hash, and a path to the full detail in the workspace. "All good" costs
+~20 tokens, not 2,000. Detail lives in files; the model reads it only
+when a receipt says it matters.
+
+### Incremental, memoized verification
+
+Keep a verification ledger keyed by source hash. If a source did not
+change, reuse its verdict without waking a model. If one CSV row
+changed, re-verify that row. Judge the delta, not the whole warehouse.
+
+### Preflight before wake-up
+
+A wake-up signal (for example a signed beacon a hook polls) should only
+announce a mission after cheap deterministic checks pass: required files
+exist, dependencies are done, criteria are declared. If something is
+missing, record the blocker and wake nobody. Batch wake-ups and respect
+quiet hours.
+
+### A quota invoice per mission
+
+Keep a ledger per phase with an alert at 80% of budget, and track
+**cost per verified deliverable** as the headline metric. No saving is
+accepted on promise: it is demonstrated on a comparable real mission,
+before and after.
+
+## P1 — next
+
+- **Prompt-cache engineering**: stable prefix first, volatile content
+  last; measure cache hits instead of assuming them.
+- **Delta reads**: ETag-style reads that return only changed lines, or
+  "unchanged" in ~10 tokens.
+- **Local retrieval index, paid once**: chunk and rerank sources locally
+  so the model gets three cited paragraphs, not the whole chapter.
+- **Routing by phase**: extraction to the cheapest worker, synthesis to
+  a mid tier, judging to the expensive model, mechanical verification
+  to deterministic tools.
+- **Quota calendar**: spend quota that is about to expire first; keep a
+  protected reserve for urgent work.
+- **Schemas that learn**: full tool description the first time, terse
+  afterwards, once the client has seen it.
+
+## P2 — when the invoice says so
+
+- Cheap speculative drafts, with the expensive model adjudicating only
+  the diff.
+- Output budgets by contract (a report section has a token ceiling).
+- A failure budget with a circuit breaker: never retry the same prompt
+  without changing something.
+- Human decisions batched into one review instead of many interruptions.
+
+## What not to do
+
+- Do not add a tool without declaring its per-round schema cost.
+- Do not put an LLM judge inside the companion; deterministic validators
+  are cheaper and auditable.
+- Do not compress prose with abbreviations that mutilate conditions —
+  a dose, a date, or a negation must survive verbatim.
+- Do not promise percentage savings without an invoice: measure a real
+  mission before and after.
+
+## Recommended order
+
+1. Quota invoice per mission, for an honest baseline.
+2. Tools per phase and short receipts — immediate, measurable cuts.
+3. Compiled dossier plus disposable sessions — the structural change.
+4. Incremental verification and wake-up preflight.
+5. P1 items, in the order the invoice justifies.
