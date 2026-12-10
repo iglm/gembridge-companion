@@ -8,6 +8,16 @@ state, or requires anything beyond the pairing screen and the client.
 Use it as a smoke test after installation, after a restart, after a
 configuration change, or when receiving a handover.
 
+
+> **Scope — read this first.** This companion is a **stdio MCP server**: it
+> has no HTTPS endpoint, no public hostname, no TLS certificate and no
+> pairing code of its own. Where this guide mentions HTTPS, hostnames,
+> certificates or pairing, that is the **host/gateway in front of it**
+> (for example GemBridge, which exposes the companion to remote clients
+> after you attach it through GemBridge's **Local MCP Hub**). If you run
+> the companion directly from a local stdio MCP client, skip the
+> hostname/certificate/pairing steps entirely — there is nothing to pair.
+
 ## Before you start (30 seconds)
 
 Confirm you have:
@@ -53,16 +63,17 @@ failure is a blocker to record, not a reason to keep guessing.
 
 ## Minute 3 — Run the innocuous probe
 
-Pick the most harmless read-only action available, for example:
-
-- list the tools, or
-- call a status/version tool, or
-- echo the fixed string `probe`.
+The companion has **no status, version or echo tool** — do not probe for
+one. The concrete harmless probe for this companion is: `tools/list`
+(non-empty; 41 companion tools in admin/all mode at v0.5.0, fewer under a
+phase profile) plus one read-only call such as
+`workflow_mission_templates` (or `workflow_mission_list`). Both change
+nothing and send no file contents.
 
 Send nothing else: no files, no personal data, no real task.
 
-Pass condition: the probe returns promptly and unambiguously correct
-(a non-empty list, a status answer, or `probe` echoed back).
+Pass condition: `tools/list` returns promptly and non-empty, and
+`workflow_mission_templates` answers with the template list.
 Fail: pairing succeeded but the path downstream did not. Record the
 exact error and consult the error table; do not proceed to real work.
 
@@ -103,7 +114,9 @@ verdict:       <ready for use | blocked: <blocker id>>
 
 Then state the conclusion in claim-safe language, for example:
 "At 14:05 the client paired, the probe passed, and the listing
-showed 24 unique tools matching the formula." That sentence is an
+showed 24 unique tools matching the formula." (The 24 here continues
+the invented worked example above — it is not this companion's real
+tool count, which is 41 at v0.5.0 before any host baseline.) That sentence is an
 observed claim with a time attached — exactly what
 [claims-guide.md](claims-guide.md) asks for.
 
