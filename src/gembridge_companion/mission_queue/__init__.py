@@ -35,6 +35,25 @@ def utc_now_iso() -> str:
     return datetime.now(timezone.utc).isoformat()
 
 
+# Claim-lease model (2026-12-10): first-class lease/heartbeat fields on
+# MissionItem, mirrored into the legacy claim_lease dict for backward
+# compatibility with queue files and beacon/watchdog tooling.
+SIZE_CLASS_TTL_SECONDS = {"sonda": 900, "S": 2700, "M": 7200,
+                          "L": 21600, "XL": 21600}
+SIZE_CLASSES = tuple(SIZE_CLASS_TTL_SECONDS)
+
+
+def normalize_size_class(raw: Any) -> str:
+    value = str(raw or "M").strip()
+    if value.lower() == "sonda":
+        return "sonda"
+    value = value.upper()
+    if value not in SIZE_CLASS_TTL_SECONDS:
+        raise ValueError(
+            f"unknown size_class {raw!r}; use one of {list(SIZE_CLASSES)}")
+    return value
+
+
 def validate_parameter_names(params: Dict[str, Any]) -> None:
     pattern = re.compile(r"^[a-zA-Z0-9_-]{1,64}$")
     for key in params.keys():
@@ -262,6 +281,18 @@ class MissionItem:
     findings: List[Dict[str, Any]] = field(default_factory=list)
     review_rounds: int = 0
     claim_lease: Optional[Dict[str, Any]] = None
+    # First-class claim lease + heartbeat (2026-12-10). claimed_by is who
+    # holds the mission, heartbeat_at/lease_expires_at bound the claim,
+    # size_class drives the default TTL, progress is {done,total,note,
+    # updated_at} and last_checkpoint is {at,progress,note,paths}. All
+    # optional/defaulted so old queue files load unchanged; claim_lease
+    # stays as the mirrored legacy dict.
+    claimed_by: Optional[str] = None
+    heartbeat_at: Optional[str] = None
+    lease_expires_at: Optional[str] = None
+    size_class: str = "M"
+    progress: Optional[Dict[str, Any]] = None
+    last_checkpoint: Optional[Dict[str, Any]] = None
     # Verification lease (2026-12-10): who must verify, who claimed the
     # verification and until when, how many times it was reannounced after
     # expiring unclaimed/unfinished, and the visible escalation record once
@@ -278,6 +309,30 @@ class MissionItem:
     created_at: str = field(default_factory=utc_now_iso)
     updated_at: str = field(default_factory=utc_now_iso)
     history: List[Dict[str, Any]] = field(default_factory=list)
+
+    def lease_ttl_seconds(self) -> int:
+        return SIZE_CLASS_TTL_SECONDS.get(
+            normalize_size_class(self.size_class), 7200)
+
+    def set_claim(self, actor: str, expires_at: str,
+                  heartbeat_at: Optional[str] = None) -> None:
+        """Set first-class claim fields and mirror the legacy dict."""
+        beat = heartbeat_at or utc_now_iso()
+        self.claimed_by = actor
+        self.heartbeat_at = beat
+        self.lease_expires_at = expires_at
+        self.claim_lease = {"owner": actor, "heartbeat_at": beat,
+                            "expires_at": expires_at}
+
+    def sync_claim_from_lease(self) -> None:
+        """Backfill first-class fields from a legacy claim_lease dict."""
+        lease = self.claim_lease or {}
+        if lease.get("owner") and not self.claimed_by:
+            self.claimed_by = str(lease["owner"])
+        if lease.get("heartbeat_at") and not self.heartbeat_at:
+            self.heartbeat_at = str(lease["heartbeat_at"])
+        if lease.get("expires_at") and not self.lease_expires_at:
+            self.lease_expires_at = str(lease["expires_at"])
 
     def record_event(self, event_type: str, detail: str) -> None:
         self.updated_at = utc_now_iso()
@@ -311,6 +366,12 @@ class MissionItem:
             "findings": [dict(f) for f in self.findings],
             "review_rounds": self.review_rounds,
             "claim_lease": self.claim_lease,
+            "claimed_by": self.claimed_by,
+            "heartbeat_at": self.heartbeat_at,
+            "lease_expires_at": self.lease_expires_at,
+            "size_class": self.size_class,
+            "progress": self.progress,
+            "last_checkpoint": self.last_checkpoint,
             "verifier_assignee": self.verifier_assignee,
             "verification_lease": self.verification_lease,
             "verification_reannounces": self.verification_reannounces,
@@ -351,6 +412,26 @@ class MissionItem:
             findings=[dict(f) for f in data.get("findings", []) if isinstance(f, dict)],
             review_rounds=int(data.get("review_rounds") or 0),
             claim_lease=data.get("claim_lease") if isinstance(data.get("claim_lease"), dict) else None,
+            claimed_by=(str(data["claimed_by"]).strip() or None)
+            if data.get("claimed_by") else (
+                str((data.get("claim_lease") or {}).get("owner") or "") or None),
+            heartbeat_at=(str(data["heartbeat_at"])
+                          if data.get("heartbeat_at") else
+                          (str((data.get("claim_lease") or {}).get("heartbeat_at"))
+                           if (data.get("claim_lease") or {}).get("heartbeat_at")
+                           else None)),
+            lease_expires_at=(str(data["lease_expires_at"])
+                              if data.get("lease_expires_at") else
+                              (str((data.get("claim_lease") or {}).get("expires_at"))
+                               if (data.get("claim_lease") or {}).get("expires_at")
+                               else None)),
+            size_class=normalize_size_class(
+                data.get("size_class")
+                or (data.get("parameters") or {}).get("size_class")),
+            progress=data.get("progress")
+            if isinstance(data.get("progress"), dict) else None,
+            last_checkpoint=data.get("last_checkpoint")
+            if isinstance(data.get("last_checkpoint"), dict) else None,
             verifier_assignee=(str(data["verifier_assignee"]).strip() or None)
             if data.get("verifier_assignee") else None,
             verification_lease=data.get("verification_lease")

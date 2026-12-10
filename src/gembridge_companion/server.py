@@ -33,7 +33,7 @@ from .context_tools import (build_resume_cards, create_checkpoint,
                             render_selection_markdown, rollback,
                             select_context)
 from .mission_queue import (BatchQueue, MissionItem, MissionStatus,
-                            file_lock, utc_now_iso)
+                            file_lock, normalize_size_class, utc_now_iso)
 from .batch_tools import (claims_validate, evidence_pack, prompt_render,
                           prompt_render_generic)
 from .quality_tools import claim_ledger_audit, csv_schema_validate, privacy_guard
@@ -421,18 +421,82 @@ class Companion:
                 "note": "fail-closed: do not send while preview is unconfirmed"}
 
     def workflow_mission_heartbeat(self, args):
+        """Renew the claim lease; optionally record progress/checkpoint.
+
+        First-class model fields (claimed_by, heartbeat_at,
+        lease_expires_at, size_class, progress, last_checkpoint) are kept
+        in sync with the legacy claim_lease dict. Default TTL comes from
+        size_class (sonda 15m, S 45m, M 2h, L/XL 6h); ttl_seconds
+        overrides. A live lease held by another actor cannot be stolen;
+        an expired lease may be taken over, declared in the event log.
+        """
         actor = str(args.get("actor") or "").strip()
         if not actor: raise ValueError("heartbeat requires 'actor'")
-        ttl = min(max(int(args.get("ttl_seconds") or 900), 60), 86400)
         with self._transaction() as queue:
             batch_id, mission = self._find_mission(queue, str(args["mission_id"]), str(args["batch_id"]) if args.get("batch_id") else None)
-            lease = mission.claim_lease or {}
-            if lease.get("owner") and lease["owner"] != actor and (age_seconds(lease.get("expires_at")) or 0) == 0 and lease.get("expires_at", "") > utc_now_iso():
-                raise ValueError(f"mission leased by {lease['owner']} until {lease.get('expires_at')}")
-            mission.claim_lease = {"owner": actor, "heartbeat_at": utc_now_iso(),
-                "expires_at": (datetime.now(timezone.utc) + timedelta(seconds=ttl)).isoformat()}
-            mission.record_event("heartbeat", f"Lease renewed by {actor}")
-            return {"mission_id": mission.mission_id, "batch_id": batch_id, "claim_lease": mission.claim_lease}
+            if mission.status in (MissionStatus.EN_VERIFICACION,
+                                  MissionStatus.TERMINADA):
+                raise ValueError(
+                    "heartbeat requires an in-progress mission; current "
+                    f"status is {_mission_dict(mission)['status']}")
+            mission.sync_claim_from_lease()
+            now_iso = utc_now_iso()
+            holder = mission.claimed_by
+            live = bool(mission.lease_expires_at
+                        and mission.lease_expires_at > now_iso)
+            if holder and holder != actor and live:
+                raise ValueError(
+                    f"mission leased by {holder} "
+                    f"until {mission.lease_expires_at}")
+            if args.get("size_class"):
+                mission.size_class = normalize_size_class(args["size_class"])
+            raw_ttl = args.get("ttl_seconds")
+            ttl = (min(max(int(raw_ttl), 60), 86400) if raw_ttl
+                   else mission.lease_ttl_seconds())
+            takeover = bool(holder and holder != actor and not live)
+            mission.set_claim(
+                actor,
+                (datetime.now(timezone.utc)
+                 + timedelta(seconds=ttl)).isoformat(),
+                heartbeat_at=now_iso)
+            progress = args.get("progress")
+            if progress is None and (args.get("progress_done") is not None
+                                     or args.get("progress_total") is not None):
+                progress = {"done": args.get("progress_done"),
+                            "total": args.get("progress_total")}
+            if progress is not None:
+                if not isinstance(progress, dict):
+                    raise ValueError("progress must be an object {done,total}")
+                done, total = progress.get("done"), progress.get("total")
+                mission.progress = {
+                    "done": int(done) if done is not None else None,
+                    "total": int(total) if total is not None else None,
+                    "note": str(progress.get("note") or ""),
+                    "updated_at": now_iso}
+            checkpoint = args.get("checkpoint")
+            if checkpoint is not None or args.get("checkpoint_note"):
+                if checkpoint is not None and not isinstance(checkpoint, dict):
+                    raise ValueError("checkpoint must be an object")
+                checkpoint = checkpoint or {}
+                mission.last_checkpoint = {
+                    "at": now_iso,
+                    "progress": mission.progress,
+                    "note": str(checkpoint.get("note")
+                                or args.get("checkpoint_note") or ""),
+                    "paths": [str(p) for p in
+                              (checkpoint.get("paths") or [])]}
+            mission.record_event(
+                "heartbeat",
+                f"Lease {'taken over after expiry' if takeover else 'renewed'} "
+                f"by {actor} for {ttl}s (size_class {mission.size_class})")
+            return {"mission_id": mission.mission_id, "batch_id": batch_id,
+                    "claim_lease": mission.claim_lease,
+                    "claimed_by": mission.claimed_by,
+                    "heartbeat_at": mission.heartbeat_at,
+                    "lease_expires_at": mission.lease_expires_at,
+                    "size_class": mission.size_class,
+                    "progress": mission.progress,
+                    "last_checkpoint": mission.last_checkpoint}
 
     # -- verification lease + escalation --------------------------------
     # In-verification used to be a silent waiting room: announced to the
@@ -477,9 +541,10 @@ class Companion:
             or (mission.parameters or {}).get("verifier_assignee_ref")
             or mission.verifier_assignee
             or self._default_verifier()).strip()
-        if candidate == mission.owner:
+        mission.sync_claim_from_lease()
+        if candidate in (mission.owner, mission.claimed_by):
             candidate = self._default_verifier()
-            if candidate == mission.owner:
+            if candidate in (mission.owner, mission.claimed_by):
                 candidate = ""
         mission.verifier_assignee = candidate or None
         mission.verification_lease = None
@@ -518,9 +583,10 @@ class Companion:
                 raise ValueError(
                     f"verification claim requires in-verification mission; "
                     f"current status is {_mission_dict(mission)['status']}")
-            if actor == mission.owner:
+            mission.sync_claim_from_lease()
+            if actor in (mission.owner, mission.claimed_by):
                 raise ValueError(
-                    f"Producer '{mission.owner}' cannot claim verification "
+                    f"Producer/claimant '{actor}' cannot claim verification "
                     "of their own mission; a different verifier is required.")
             lease = mission.verification_lease or {}
             now_iso = utc_now_iso()
@@ -678,7 +744,12 @@ class Companion:
                     "review_rounds": m.review_rounds,
                     "open_findings": sum(1 for f in m.findings if f.get("status") == "open"),
                     "dependencies_pending": len(self._dependencies_done(queue, m)),
-                    "lease_owner": lease.get("owner"), "lease_expires_at": lease.get("expires_at"),
+                    "lease_owner": m.claimed_by or lease.get("owner"),
+                    "lease_expires_at": m.lease_expires_at or lease.get("expires_at"),
+                    "claimed_by": m.claimed_by,
+                    "heartbeat_at": m.heartbeat_at,
+                    "size_class": m.size_class, "progress": m.progress,
+                    "last_checkpoint": m.last_checkpoint,
                     "verifier_assignee": m.verifier_assignee,
                     "verification_lease_owner": (m.verification_lease or {}).get("owner"),
                     "verification_lease_expires_at": (m.verification_lease or {}).get("expires_at"),
@@ -730,6 +801,11 @@ class Companion:
                 status=MissionStatus.LISTA,
                 owner=str(owner or "producer"),
                 verification_checks=list(args.get("verification_checks") or []))
+        if args.get("size_class"):
+            mission.size_class = normalize_size_class(args["size_class"])
+        elif (mission.parameters or {}).get("size_class"):
+            mission.size_class = normalize_size_class(
+                mission.parameters["size_class"])
         mission.deliverables = self._normalize_deliverables(
             args.get("deliverables"), mission_id, mission.owner)
         self._apply_common_create(mission, args)
@@ -805,8 +881,10 @@ class Companion:
                 queue.transition(m.batch_id, m.mission_id,
                                  MissionStatus.EN_CURSO)
                 actor = str(args.get("actor") or m.owner)
-                m.claim_lease = {"owner": actor, "heartbeat_at": utc_now_iso(),
-                    "expires_at": (datetime.now(timezone.utc) + timedelta(seconds=int(args.get("ttl_seconds") or 900))).isoformat()}
+                ttl = (min(max(int(args["ttl_seconds"]), 60), 86400)
+                       if args.get("ttl_seconds") else m.lease_ttl_seconds())
+                m.set_claim(actor, (datetime.now(timezone.utc)
+                                    + timedelta(seconds=ttl)).isoformat())
                 return {"data_notice": DATA_NOTICE, "mission": _mission_dict(m)}
             return {"mission": None,
                     "note": "No ready mission. Create one or unblock a blocked one."}
@@ -832,13 +910,31 @@ class Companion:
             pending = self._dependencies_done(queue, mission)
             if pending:
                 raise ValueError(f"dependencies not done: {pending}")
+        mission.sync_claim_from_lease()
         if target == MissionStatus.EN_CURSO and mission.status == MissionStatus.EN_VERIFICACION:
             verifier = str(args.get("verifier") or args.get("actor") or "").strip()
-            if not verifier or verifier == mission.owner:
-                raise ValueError("rejection requires verifier different from producer")
+            if not verifier or verifier in (mission.owner, mission.claimed_by):
+                raise ValueError("rejection requires verifier different from producer and claimant")
             mission.review_rounds += 1
             mission.findings.extend(normalize_findings(args.get("findings"), mission.review_rounds))
         if target == MissionStatus.EN_VERIFICACION:
+            # Zombie-delivery gate: a claimed mission may only be
+            # submitted by its claimant while the lease is live. An
+            # expired lease means the turn died or was reannounced;
+            # reclaim/heartbeat first, then submit. Unclaimed missions
+            # (legacy/manual) keep the previous behaviour.
+            actor = str(args.get("actor") or "").strip()
+            if mission.claimed_by and actor and actor != mission.claimed_by:
+                raise ValueError(
+                    f"zombie delivery rejected: mission claimed by "
+                    f"{mission.claimed_by}, submission actor is {actor}; "
+                    "the current claimant must submit")
+            if (mission.claimed_by and mission.lease_expires_at
+                    and mission.lease_expires_at <= utc_now_iso()):
+                raise ValueError(
+                    "zombie delivery rejected: claim lease expired at "
+                    f"{mission.lease_expires_at}; heartbeat/reclaim "
+                    "before submitting for verification")
             validation = self._validate_delivery(mission, args.get("result"))
             mission.delivery_validation = validation
             if not validation["ok"]:
@@ -851,10 +947,10 @@ class Companion:
                 raise ValueError(
                     "Completing a mission requires 'verifier': the producer "
                     "cannot approve their own work.")
-            if verifier == mission.owner:
+            if verifier in (mission.owner, mission.claimed_by):
                 raise ValueError(
-                    f"Producer '{mission.owner}' cannot verify their own "
-                    "mission; a different verifier is required.")
+                    f"Producer/claimant '{verifier}' cannot verify their "
+                    "own mission; a different verifier is required.")
             ok, errors = queue.verify_mission(batch_id, mission_id)
             if not ok:
                 raise ValueError(f"Mechanical verification failed: {errors}")
@@ -1039,6 +1135,15 @@ class Companion:
             "dependencies_pending": self._dependencies_done(queue, mission),
             "open_findings": [f for f in mission.findings if f.get("status") == "open"][:10],
             "review_rounds": mission.review_rounds,
+            "claimed_by": mission.claimed_by,
+            "heartbeat_at": mission.heartbeat_at,
+            "lease_expires_at": mission.lease_expires_at,
+            "size_class": mission.size_class,
+            "lease_ttl_seconds": mission.lease_ttl_seconds(),
+            "must_split": mission.size_class == "XL",
+            "progress": mission.progress,
+            "last_checkpoint": mission.last_checkpoint,
+            "report_paths": [d.get("path") for d in mission.deliverables],
             "attachments": mission.attachments,
             "tool_profile": tool_profile(TOOLS, STATUS_TO_PHASE.get(data.get("status"), "admin")),
             "preflight": self.workflow_mission_preflight(
@@ -1487,7 +1592,8 @@ TOOLS: list[Dict[str, Any]] = [
      "inputSchema": _schema({
          "mission_id": _STR, "batch_id": _STR, "template": _STR,
          "parameters": {"type": "object"}, "title": _STR, "objective": _STR,
-         "owner": _STR, "verification_checks": _STR_LIST,
+         "owner": _STR, "size_class": _STR,
+         "verification_checks": _STR_LIST,
          "deliverables": _DELIVERABLES, **_COMMON_CREATE}, ["mission_id"])},
     {"name": "workflow_mission_list", "readOnly": True,
      "description": "List missions (optionally filtered by batch_id/status) with per-batch status counts and mechanical-verification issues.",
@@ -1623,9 +1729,15 @@ TOOLS: list[Dict[str, Any]] = [
      "inputSchema": _schema({"attachments": {"type": "array", "items": {"type": "object", "properties": {"path": _STR, "preview_status": _STR}, "required": ["path"]}},
                              "paths": _STR_LIST, "mission_id": _STR})},
     {"name": "workflow_mission_heartbeat", "readOnly": False,
-     "description": "Renew a mission claim lease (actor + ttl_seconds); another actor cannot steal a live lease.",
+     "description": "Renew a mission claim lease (actor; ttl_seconds optional, default by size_class sonda/S/M/L/XL); another actor cannot steal a live lease, an expired lease may be taken over declared. Optional progress {done,total,note} and checkpoint {note,paths} update first-class model fields claimed_by/heartbeat_at/lease_expires_at/progress/last_checkpoint.",
      "inputSchema": _schema({"mission_id": _STR, "batch_id": _STR,
-                             "actor": _STR, "ttl_seconds": {"type": "integer"}},
+                             "actor": _STR, "ttl_seconds": {"type": "integer"},
+                             "size_class": _STR,
+                             "progress": {"type": "object"},
+                             "progress_done": {"type": "integer"},
+                             "progress_total": {"type": "integer"},
+                             "checkpoint": {"type": "object"},
+                             "checkpoint_note": _STR},
                             ["mission_id", "actor"])},
     {"name": "workflow_verification_claim", "readOnly": False,
      "description": "Claim or heartbeat-renew the verification lease of an in-verification mission (verifier + ttl_seconds). The producer can never claim verification of their own mission; a live lease held by another verifier cannot be stolen; claiming clears escalation B-VERIFICATION-LEASE.",
