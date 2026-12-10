@@ -107,6 +107,22 @@ def _mission_dict(mission: MissionItem) -> Dict[str, Any]:
     return data
 
 
+def _conditional_payload(payload: Dict[str, Any], known_etag: Any) -> Dict[str, Any]:
+    """GemBridge v0.10 known_etag pattern for expensive read payloads.
+
+    The ETag covers the exact canonical payload. A matching known_etag
+    returns only a compact receipt; malformed values fail safe to the full
+    payload. saved_chars is measured against the canonical JSON form.
+    """
+    canonical = json.dumps(payload, ensure_ascii=False, sort_keys=True,
+                           default=str)
+    etag = "sha256:" + hashlib.sha256(canonical.encode()).hexdigest()
+    if str(known_etag or "").strip() == etag:
+        return {"unchanged": True, "etag": etag,
+                "saved_chars": len(canonical)}
+    return {**payload, "etag": etag, "unchanged": False}
+
+
 class Companion:
     """Tool implementations, transport-independent (unit-testable)."""
 
@@ -517,8 +533,10 @@ class Companion:
             summary["status_counts"] = {
                 STATUS_INTERNAL_TO_EN.get(k, k): v
                 for k, v in summary["status_counts"].items()}
-        return {"data_notice": DATA_NOTICE,
-                "missions": missions, "batches": summaries}
+        return _conditional_payload(
+            {"data_notice": DATA_NOTICE, "missions": missions,
+             "batches": summaries, "mission_count": len(missions)},
+            args.get("known_etag"))
 
     def _next_ready(self, queue, batch_id, owner):
         """Oldest ready mission (FIFO by created_at), optionally per owner.
@@ -695,7 +713,12 @@ class Companion:
                 str(args["batch_id"]) if args.get("batch_id") else None)
             status = STATUS_INTERNAL_TO_EN.get(mission.status.value, mission.status.value)
             phase = STATUS_TO_PHASE.get(status, "admin")
-        return tool_profile(TOOLS, phase or "admin")
+        profile = tool_profile(TOOLS, phase or "admin")
+        profile["top_schema_tools"] = _schema_ledger(TOOLS)[:8]
+        profile["access_counts"] = {
+            mode: sum(1 for t in TOOLS if t["access"] == mode)
+            for mode in ("read", "write", "mixed")}
+        return profile
 
     def workflow_receipt(self, args):
         return make_receipt(args.get("payload"),
@@ -796,7 +819,7 @@ class Companion:
         dossier["tokens_est"] = estimate_tokens(dossier)
         dossier["token_budget"] = budget
         dossier["within_budget"] = dossier["tokens_est"] <= budget
-        return dossier
+        return _conditional_payload(dossier, args.get("known_etag"))
 
 
     # -- quota-saving P1 + incremental + disposable ---------------------
@@ -1233,7 +1256,7 @@ TOOLS: list[Dict[str, Any]] = [
          "deliverables": _DELIVERABLES, **_COMMON_CREATE}, ["mission_id"])},
     {"name": "workflow_mission_list", "readOnly": True,
      "description": "List missions (optionally filtered by batch_id/status) with per-batch status counts and mechanical-verification issues.",
-     "inputSchema": _schema({"batch_id": _STR, "status": _STR})},
+     "inputSchema": _schema({"batch_id": _STR, "status": _STR, "known_etag": _STR})},
     {"name": "workflow_mission_next", "readOnly": False,
      "description": "Return the oldest 'ready' mission (FIFO), optionally filtered by owner/assignee_ref so an agent claims only its own; with claim=true also move it to 'in-progress'. Each mission carries mission_ref matching the signed beacon entry.",
      "inputSchema": _schema({"batch_id": _STR, "owner": _STR,
@@ -1381,7 +1404,7 @@ TOOLS: list[Dict[str, Any]] = [
      "inputSchema": _schema({"mission_id": _STR, "batch_id": _STR, "source_paths": _STR_LIST}, ["mission_id"])},
     {"name": "workflow_mission_dossier", "readOnly": True,
      "description": "Compiled one-call dossier for a disposable session: objective, criteria, deliverables, pending dependencies, findings, phase tool profile, preflight, invoice, hash and token budget.",
-     "inputSchema": _schema({"mission_id": _STR, "batch_id": _STR, "token_budget": {"type": "integer"}, "source_paths": _STR_LIST}, ["mission_id"])},
+     "inputSchema": _schema({"mission_id": _STR, "batch_id": _STR, "token_budget": {"type": "integer"}, "source_paths": _STR_LIST, "known_etag": _STR}, ["mission_id"])},
     {"name": "workflow_delta_read", "readOnly": True,
      "description": "ETag-style delta read of a workspace text file: with a matching known_etag returns a tiny unchanged receipt; with known_line_hashes returns only changed lines; first read returns content plus etag and line_hashes to carry. Malformed etags fail safe to full content.",
      "inputSchema": _schema({"path": _STR, "known_etag": _STR,
@@ -1415,6 +1438,59 @@ TOOLS: list[Dict[str, Any]] = [
                                        "items": {"type": "object"}}},
                             ["pools"])},
 ]
+
+
+# GemBridge v0.10 ToolSpec lesson: one registry, explicit access modes.
+# read = never mutates; write = always may mutate; mixed = parameter decides
+# and therefore requires a fail-closed validator before the handler runs.
+_MIXED_TOOLS = {
+    "workflow_mission_next",       # claim=false read, claim=true write
+    "workflow_quota_invoice",      # record=[] read, record=[...] write
+    "workflow_session_disposable", # check read, start/close write
+    "workflow_retrieval_index",    # query read, build write
+}
+for _tool in TOOLS:
+    _tool["access"] = ("mixed" if _tool["name"] in _MIXED_TOOLS
+                       else "read" if _tool["readOnly"] else "write")
+
+
+def _validate_mixed_access(name: str, arguments: Dict[str, Any]) -> str:
+    """Return effective access for mixed tools; raise on ambiguous input."""
+    if name == "workflow_mission_next":
+        claim = arguments.get("claim", False)
+        if not isinstance(claim, bool):
+            raise ValueError("claim must be a boolean")
+        return "write" if claim else "read"
+    if name == "workflow_quota_invoice":
+        record = arguments.get("record") or []
+        if not isinstance(record, list):
+            raise ValueError("record must be a list")
+        return "write" if record else "read"
+    if name == "workflow_session_disposable":
+        action = str(arguments.get("action") or "start").strip().lower()
+        if action not in ("start", "check", "close"):
+            raise ValueError("action must be start, check or close")
+        return "read" if action == "check" else "write"
+    if name == "workflow_retrieval_index":
+        action = str(arguments.get("action") or "query").strip().lower()
+        if action not in ("build", "query"):
+            raise ValueError("action must be build or query")
+        return "write" if action == "build" else "read"
+    raise ValueError(f"no mixed-access validator for {name}")
+
+
+def _schema_ledger(tools) -> list:
+    """Per-tool schema quota ledger (v0.10 #20), zero wire overhead."""
+    rows = []
+    for tool in tools:
+        chars = len(json.dumps(
+            {"name": tool["name"], "description": tool["description"],
+             "inputSchema": tool["inputSchema"]},
+            ensure_ascii=False, sort_keys=True))
+        rows.append({"name": tool["name"], "access": tool["access"],
+                     "schema_chars": chars,
+                     "schema_tokens_est": (chars + 3) // 4})
+    return sorted(rows, key=lambda r: -r["schema_chars"])
 
 
 class McpServer:
@@ -1463,7 +1539,7 @@ class McpServer:
                                      if detail == "terse"
                                      else t["description"]),
                      "inputSchema": t["inputSchema"],
-                     "annotations": {"readOnlyHint": t["readOnly"]}}
+                     "annotations": {"readOnlyHint": t["access"] == "read", "accessMode": t["access"]}}
                     for t in selected]}
             elif method == "tools/call":
                 result = self._call_tool(params)
@@ -1496,6 +1572,13 @@ class McpServer:
                     return {"content": [{"type": "text", "text":
                             f"error: argument {key!r} exceeds 200 items"}],
                             "isError": True}
+        if tool_def is not None and tool_def["access"] == "mixed":
+            try:
+                _validate_mixed_access(name, arguments)
+            except ValueError as exc:
+                return {"content": [{"type": "text",
+                                     "text": f"error: {exc}"}],
+                        "isError": True}
         handler: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = \
             getattr(self.companion, name, None)
         if handler is None or name not in {t["name"] for t in TOOLS}:
