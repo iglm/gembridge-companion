@@ -81,7 +81,7 @@ each entry has `command`, `args`, `env`, and optionally `cwd`):
 If you installed it with `pip` instead, use
 `"command": "gembridge-companion"` and drop the `--from …` arguments.
 
-Keep it in **Direct** mode (35 tools; use phase profiles to shrink further) and the tools appear to
+Keep it in **Direct** mode (41 tools; use phase profiles to shrink further) and the tools appear to
 cloud clients as `workflow-companion__workflow_mission_create`, etc.
 **Catalog** mode (`mcp_hub_search` + `mcp_hub_call`) also works.
 
@@ -279,11 +279,17 @@ GemBridge or its author.
 - [Five-minute example](docs/five-minute-example.md)
 
 
-## Quota-saving P0 (v0.4.0)
+## Quota-saving P0+P1 (v0.5.0)
 
 Phase tool profiles (`workflow_tool_profile`, `tools/list` with `phase`),
 per-mission quota invoice with 80% budget alert
 (`workflow_quota_invoice`), compact receipts (`workflow_receipt`),
 one-call compiled dossier for disposable sessions
 (`workflow_mission_dossier`) and deterministic preflight before waking
-an agent (`workflow_mission_preflight`). See `docs/quota-saving.md`.
+an agent (`workflow_mission_preflight`), incremental memoized
+verification (`workflow_verify_incremental`), disposable sessions with
+prompt-cache-ordered context (`workflow_session_disposable`), ETag delta
+reads (`workflow_delta_read`), a local TF-IDF retrieval index
+(`workflow_retrieval_index`), routing by phase (`workflow_route_phase`),
+a quota calendar (`workflow_quota_calendar`) and terse schemas
+(`tools/list` with `detail="terse"`). See `docs/quota-saving.md`.

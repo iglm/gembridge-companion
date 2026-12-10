@@ -130,3 +130,30 @@ before and after.
   session, with phase profile, preflight, invoice, hash and token budget.
 - `workflow_mission_preflight`: deterministic checks before waking an
   agent; `ready_to_wake` only when all pass and status is ready.
+
+## Implemented in v0.5.0 (incremental + disposable + P1)
+
+- `workflow_verify_incremental`: persistent hash ledger per mission.
+  Unchanged items reuse their verdict with `needs_model=false` (zero
+  model cost); changed items report the exact changed line numbers and
+  stay pending until called again with their verdicts.
+- `workflow_session_disposable` (start/check/close): compiles the dossier
+  into prompt-cache-ordered context — stable prefix (rules + phase tools,
+  byte-identical across wake-ups, `cache_key` over it) first, volatile
+  mission suffix last — for a fresh session that discards chat history.
+- `workflow_delta_read`: ETag-style reads. Matching `known_etag` returns
+  a tiny unchanged receipt; `known_line_hashes` returns only changed
+  lines; malformed etags fail safe to full content.
+- `workflow_retrieval_index`: local TF-IDF index over workspace
+  paragraphs, paid once; queries return cited paragraphs (path, line,
+  score), with a stale-source warning when files changed since build.
+- `workflow_route_phase`: cheapest tier allowed per task kind, sensitive
+  veto to expensive-or-human, escalation after two failures.
+- `workflow_quota_calendar`: spend the pool that expires first; reserve
+  percent per pool stays protected for urgent work.
+- Schemas that learn: `tools/list` with `detail="terse"` returns
+  first-sentence descriptions (≤90 chars) once the client has seen the
+  full ones.
+
+Companion is now 41 tools; phase profiles keep each round small
+(claim 6, production 12, verification 10, delegate 4, admin 41).

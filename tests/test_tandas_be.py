@@ -44,7 +44,7 @@ class TandasBETests(unittest.TestCase):
         return report
 
     def test_registry_30(self):
-        self.assertEqual(len(TOOLS), 35)
+        self.assertEqual(len(TOOLS), 41)
 
     def test_dependency_blocks_start_until_done(self):
         self._create("M1")

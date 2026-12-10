@@ -46,6 +46,10 @@ from .quota_tools import (PHASE_PROFILES, STATUS_TO_PHASE, estimate_tokens,
 from .features import (age_seconds, attachment_entry, normalize_criteria,
                        normalize_dependencies, normalize_findings,
                        sha256_stream)
+from .p1_tools import (build_index, delta_read, disposable_context,
+                       etag_of, line_hashes, query_index, quota_calendar,
+                       route_phase, terse_description,
+                       verify_incremental)
 
 # English status names exposed over MCP <-> internal state-machine values.
 STATUS_EN_TO_INTERNAL = {
@@ -739,6 +743,171 @@ class Companion:
         dossier["within_budget"] = dossier["tokens_est"] <= budget
         return dossier
 
+
+    # -- quota-saving P1 + incremental + disposable ---------------------
+    def _state_json(self, name, default):
+        path = self.state_dir / name
+        if path.is_file():
+            try:
+                data = json.loads(path.read_text(encoding="utf-8"))
+                return data if isinstance(data, type(default)) else default
+            except ValueError:
+                return default
+        return default
+
+    def _save_state_json(self, name, data):
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        with file_lock(self.state_dir / f".{name}.lock"):
+            tmp = self.state_dir / f"{name}.tmp"
+            tmp.write_text(json.dumps(data, ensure_ascii=False),
+                           encoding="utf-8")
+            tmp.replace(self.state_dir / name)
+
+    def workflow_delta_read(self, args):
+        path = self._workspace_path(str(args["path"]))
+        if not path.is_file():
+            raise ValueError(f"file not found in workspace: {args['path']}")
+        text = path.read_text(encoding="utf-8", errors="strict")
+        return delta_read(text, str(args["path"]),
+                          str(args.get("known_etag") or ""),
+                          args.get("known_line_hashes"),
+                          int(args.get("max_changed_lines") or 200))
+
+    def workflow_verify_incremental(self, args):
+        mission_id = str(args.get("mission_id") or "default")
+        items = []
+        for item in args.get("items") or []:
+            if not isinstance(item, dict):
+                raise ValueError("items must be objects")
+            entry = dict(item)
+            if entry.get("path") and not entry.get("sha256"):
+                path = self._workspace_path(str(entry["path"]))
+                if not path.is_file():
+                    raise ValueError(f"file not found: {entry['path']}")
+                data = path.read_bytes()
+                entry["sha256"] = hashlib.sha256(data).hexdigest()
+                entry.setdefault("key", str(entry["path"]))
+                try:
+                    entry.setdefault("line_hashes",
+                                     line_hashes(data.decode("utf-8")))
+                except UnicodeDecodeError:
+                    pass
+            items.append(entry)
+        ledgers = self._state_json("verification-ledger.json", {})
+        result = verify_incremental(items, ledgers.get(mission_id) or {})
+        ledgers[mission_id] = result.pop("ledger")
+        self._save_state_json("verification-ledger.json", ledgers)
+        return {"mission_id": mission_id, **result,
+                "receipt": make_receipt(
+                    {"ok": result["pending"] == 0,
+                     "errors": [r["key"] for r in result["results"]
+                                if r["needs_model"]]})}
+
+    def workflow_session_disposable(self, args):
+        action = str(args.get("action") or "start").strip().lower()
+        sessions = self._state_json("disposable-sessions.json", {})
+        if action == "start":
+            dossier = self.workflow_mission_dossier(args)
+            session_id = hashlib.sha256(
+                f"{dossier['mission_id']}:{dossier['dossier_sha256']}:"
+                f"{utc_now_iso()}".encode()).hexdigest()[:16]
+            ttl = min(max(int(args.get("ttl_seconds") or 7200), 60), 86400)
+            expires = datetime.now(timezone.utc) + timedelta(seconds=ttl)
+            sessions[session_id] = {
+                "mission_id": dossier["mission_id"],
+                "batch_id": dossier["batch_id"],
+                "dossier_sha256": dossier["dossier_sha256"],
+                "phase": dossier["phase"], "started_at": utc_now_iso(),
+                "expires_at": expires.isoformat(), "status": "open"}
+            self._save_state_json("disposable-sessions.json", sessions)
+            return {"session_id": session_id, "action": "start",
+                    "expires_at": expires.isoformat(),
+                    "context": disposable_context(dossier),
+                    "rule": "fresh context only: stable prefix + volatile "
+                            "suffix; discard chat history; close the "
+                            "session when the mission leaves your hands"}
+        session_id = str(args.get("session_id") or "")
+        session = sessions.get(session_id)
+        if not session:
+            raise ValueError(f"unknown session_id: {session_id!r}")
+        if action == "check":
+            expired = datetime.fromisoformat(
+                session["expires_at"]) <= datetime.now(timezone.utc)
+            return {"session_id": session_id, **session,
+                    "expired": expired,
+                    "usable": session["status"] == "open" and not expired}
+        if action == "close":
+            session["status"] = "closed"
+            session["closed_at"] = utc_now_iso()
+            self._save_state_json("disposable-sessions.json", sessions)
+            return {"session_id": session_id, **session,
+                    "rule": "session discarded; state lives in queue + "
+                            "workspace, the next wake-up starts fresh"}
+        raise ValueError("action must be start, check or close")
+
+    def workflow_retrieval_index(self, args):
+        action = str(args.get("action") or "query").strip().lower()
+        if action == "build":
+            documents = []
+            for rel in args.get("paths") or []:
+                path = self._workspace_path(str(rel))
+                if path.is_dir():
+                    files = sorted(f for f in path.rglob("*")
+                                   if f.is_file() and f.suffix.lower()
+                                   in (".md", ".txt", ".csv"))
+                elif path.is_file():
+                    files = [path]
+                else:
+                    raise ValueError(f"path not found: {rel}")
+                for f in files[:500]:
+                    try:
+                        documents.append({
+                            "path": str(f.relative_to(self.workspace))
+                            if self.workspace in f.parents else str(f),
+                            "text": f.read_text(encoding="utf-8")})
+                    except (UnicodeDecodeError, OSError):
+                        continue
+            if not documents:
+                raise ValueError("no readable .md/.txt/.csv documents found")
+            index = build_index(documents)
+            self._save_state_json("retrieval-index.json", index)
+            return {"action": "build", "documents": len(documents),
+                    "chunks": index["chunk_count"],
+                    "sources": index["sources"],
+                    "note": "index paid once; queries return cited "
+                            "paragraphs, not whole chapters"}
+        if action == "query":
+            index = self._state_json("retrieval-index.json", {})
+            if not index.get("chunks"):
+                raise ValueError("no index yet; call action=build first")
+            stale = []
+            for rel, digest in (index.get("sources") or {}).items():
+                try:
+                    path = self._workspace_path(rel)
+                    current = (hashlib.sha256(path.read_bytes()).hexdigest()
+                               if path.is_file() else None)
+                except ValueError:
+                    current = None
+                if current != digest:
+                    stale.append(rel)
+            result = query_index(index, str(args.get("query") or ""),
+                                 int(args.get("top_k") or 3))
+            result["stale_sources"] = stale
+            if stale:
+                result["warning"] = ("sources changed since build; "
+                                     "rebuild before trusting citations")
+            return result
+        raise ValueError("action must be build or query")
+
+    def workflow_route_phase(self, args):
+        return route_phase(str(args.get("task_kind") or ""),
+                           str(args.get("phase") or ""),
+                           bool(args.get("sensitive")),
+                           int(args.get("failures") or 0))
+
+    def workflow_quota_calendar(self, args):
+        return quota_calendar(args.get("pools") or [])
+
     # -- blocker inbox / session resume ----------------------------------
     def workflow_blocker_inbox(self, args: Dict[str, Any]) -> Dict[str, Any]:
         inbox = build_blocker_inbox(self._load_queue())
@@ -1157,6 +1326,38 @@ TOOLS: list[Dict[str, Any]] = [
     {"name": "workflow_mission_dossier", "readOnly": True,
      "description": "Compiled one-call dossier for a disposable session: objective, criteria, deliverables, pending dependencies, findings, phase tool profile, preflight, invoice, hash and token budget.",
      "inputSchema": _schema({"mission_id": _STR, "batch_id": _STR, "token_budget": {"type": "integer"}, "source_paths": _STR_LIST}, ["mission_id"])},
+    {"name": "workflow_delta_read", "readOnly": True,
+     "description": "ETag-style delta read of a workspace text file: with a matching known_etag returns a tiny unchanged receipt; with known_line_hashes returns only changed lines; first read returns content plus etag and line_hashes to carry. Malformed etags fail safe to full content.",
+     "inputSchema": _schema({"path": _STR, "known_etag": _STR,
+                             "known_line_hashes": _STR_LIST,
+                             "max_changed_lines": {"type": "integer"}},
+                            ["path"])},
+    {"name": "workflow_verify_incremental", "readOnly": False,
+     "description": "Incremental memoized verification: items (key + path or sha256) are judged against a persistent hash ledger per mission. Unchanged items reuse their verdict with needs_model=false at zero model cost; changed/new items are pending (with changed line numbers) until called again with their verdicts. Judge the delta, not the warehouse.",
+     "inputSchema": _schema({"mission_id": _STR,
+                             "items": {"type": "array", "items": {"type": "object"}}},
+                            ["items"])},
+    {"name": "workflow_session_disposable", "readOnly": False,
+     "description": "Disposable session lifecycle (start/check/close): start compiles the mission dossier into prompt-cache-ordered context (stable prefix first, volatile suffix last, cache_key over the prefix) for a fresh session that discards chat history; state lives in queue + workspace.",
+     "inputSchema": _schema({"action": _STR, "mission_id": _STR,
+                             "batch_id": _STR, "session_id": _STR,
+                             "ttl_seconds": {"type": "integer"},
+                             "token_budget": {"type": "integer"},
+                             "source_paths": _STR_LIST})},
+    {"name": "workflow_retrieval_index", "readOnly": False,
+     "description": "Local TF-IDF retrieval index over workspace .md/.txt/.csv paragraphs, paid once: action=build indexes paths (files or folders); action=query returns top cited paragraphs (path, line, score) instead of whole chapters, and warns when sources changed since build.",
+     "inputSchema": _schema({"action": _STR, "paths": _STR_LIST,
+                             "query": _STR, "top_k": {"type": "integer"}})},
+    {"name": "workflow_route_phase", "readOnly": True,
+     "description": "Routing by phase/kind: cheapest tier allowed for extract/format/mechanical-verify/synthesize/produce/judge/decide/claim/delegate-poll, with sensitive veto to expensive-or-human and escalation after two failures.",
+     "inputSchema": _schema({"task_kind": _STR, "phase": _STR,
+                             "sensitive": {"type": "boolean"},
+                             "failures": {"type": "integer"}}, ["task_kind"])},
+    {"name": "workflow_quota_calendar", "readOnly": True,
+     "description": "Quota calendar: given pools (name, remaining_tokens, expires_at, reserve_percent) returns spend order (expiring first), usable vs protected reserve tokens per pool, and which pool to spend first.",
+     "inputSchema": _schema({"pools": {"type": "array",
+                                       "items": {"type": "object"}}},
+                            ["pools"])},
 ]
 
 
@@ -1197,8 +1398,14 @@ class McpServer:
                 if phase and names is None:
                     raise ValueError(f"unknown phase {phase!r}")
                 selected = TOOLS if not names else [t for t in TOOLS if t["name"] in names]
+                detail = str(params.get("detail") or "full").lower()
+                if detail not in ("full", "terse"):
+                    raise ValueError("detail must be full or terse")
                 result = {"tools": [
-                    {"name": t["name"], "description": t["description"],
+                    {"name": t["name"],
+                     "description": (terse_description(t["description"])
+                                     if detail == "terse"
+                                     else t["description"]),
                      "inputSchema": t["inputSchema"],
                      "annotations": {"readOnlyHint": t["readOnly"]}}
                     for t in selected]}

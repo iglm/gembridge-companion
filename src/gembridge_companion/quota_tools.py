@@ -12,20 +12,22 @@ from typing import Any, Dict, Iterable, List
 PHASE_PROFILES: Dict[str, List[str]] = {
     "claim": ["workflow_mission_next", "workflow_mission_list",
               "workflow_mission_dossier", "workflow_mission_preflight",
-              "workflow_tool_profile"],
+              "workflow_tool_profile", "workflow_session_disposable"],
     "production": ["workflow_mission_dossier", "workflow_mission_heartbeat",
                    "workflow_context_select", "workflow_csv_profile",
                    "workflow_claims_validate", "workflow_privacy_guard",
                    "workflow_attachment_manifest",
                    "workflow_mission_submit_verification",
-                   "workflow_quota_invoice", "workflow_receipt"],
+                   "workflow_quota_invoice", "workflow_receipt",
+                   "workflow_delta_read", "workflow_retrieval_index"],
     "verification": ["workflow_verification_pack", "workflow_mission_dossier",
                      "workflow_evidence_pack", "workflow_claims_validate",
                      "workflow_mission_transition",
                      "workflow_mission_complete", "workflow_receipt",
-                     "workflow_quota_invoice"],
+                     "workflow_quota_invoice",
+                     "workflow_verify_incremental", "workflow_delta_read"],
     "delegate": ["workflow_delegate_status", "workflow_delegate_report",
-                 "workflow_receipt"],
+                 "workflow_receipt", "workflow_route_phase"],
     "admin": [],  # empty = all tools
 }
 

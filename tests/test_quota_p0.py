@@ -21,7 +21,7 @@ class QuotaP0Tests(unittest.TestCase):
     def test_tools_list_phase_filter(self):
         r = McpServer(self.c).handle({"jsonrpc": "2.0", "id": 1,
             "method": "tools/list", "params": {"phase": "delegate"}})
-        self.assertEqual(len(r["result"]["tools"]), 3)
+        self.assertEqual(len(r["result"]["tools"]), 4)
     def test_receipt_compact(self):
         r = receipt({"ok": False, "errors": ["a"] * 20})
         self.assertEqual(r["verdict"], "attention")
