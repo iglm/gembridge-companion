@@ -23,6 +23,43 @@ itself is not modified.
   `verification-ledger.json`, `disposable-sessions.json` and
   `retrieval-index.json` created as those features are used.
 
+## The agent operating system
+
+By **Lucas Mateo Tabares Franco** (2026-12-10). Running a team of AI
+agents day after day, we realized we had built an operating system
+without planning to: a main processor that verifies and orchestrates,
+cores that execute in parallel, a scheduler that dispatches, a bus that
+connects everything, a process table with states, interrupts that wake
+agents without burning quota, a watchdog timer that re-announces hung
+processes, RAM that frees itself when work completes, a disk where the
+brain lives, and a root user with exclusive permissions. Every piece
+was born from a real failure, exactly like real operating systems:
+nobody designs a watchdog for fun; it exists because a zombie process
+stayed invisible for six hours.
+
+| Operating system piece | House piece | Role |
+|---|---|---|
+| Main processor | **Muse 1** | Verifier and orchestrator. Never approves its own work: producer and verifier are always different. |
+| Execution cores | **Muse 6, 7, 8, 9 and 10** | Equitable executors, no fixed specialty; context continuity only breaks ties. |
+| Scheduler | **Hermes / Raquel** | Dispatcher and continuity safeguard; hands over if an agent disappears. |
+| Data bus | **GemBridge on its own domain** | OAuth channel where cores claim missions, renew leases, report and submit for verification (67 tools verified live on 2026-12-10: 24 native + 43 from this companion). |
+| Process table | **Mission queue** | Every mission is a process: ready, in progress, in verification, done or blocked, with shared lock and dated backups. |
+| Interrupts | **Signed beacon** | Ed25519-signed signal that wakes the assigned agent when work waits, without constant polling or quota burn. |
+| Watchdog timer | **Lease watchdog** | Every 5 minutes; expired leases are re-announced up to 3 times, then blocked is declared visibly. Never eternal silence. |
+| CPU time slice | **Lease and heartbeat** | TTL by mission size, heartbeat with X/Y progress; delivery on an expired lease is rejected as a zombie process. |
+| Verification unit | **Automatic verification without a connector** | Wake, mechanical gates first, judgment after, signed verdict, and a server registrar that closes the mission citing the verdict. Idempotent. |
+| RAM | **Intermediate work folders** | Freed automatically once work completes and verifies; never the only copy, never final deliverables, always with a deletion manifest. |
+| Disk / brain | **GitHub brain repository** | Succession and archive: everything useful is documented and verified by remote re-read, so the system can be rebuilt from the repo. |
+| Root user | **Lucas Mateo Tabares Franco** | Exclusive permissions: spending, publishing under his name, and reserved matters stay his word alone. |
+
+Honest state: **under observation, not perfect**. The mechanisms above
+run in production and closed real verifications on their own on
+2026-12-10, but no agent has yet passed a fully clean probe from claim
+to delivery without a human prompt, so "automatic end to end" is not
+claimed until each core passes that probe. Full map, the real failure
+behind each piece, and what is still missing:
+[docs/agent-operating-system.md](docs/agent-operating-system.md).
+
 ## Why
 
 Long agent sessions lose track of *what state each piece of work is in*,
@@ -306,6 +343,7 @@ a quota calendar (`workflow_quota_calendar`) and terse schemas
 
 ## Guides
 
+- [Agent operating system](docs/agent-operating-system.md) — the full OS map: processor, cores, scheduler, bus, process table, interrupts, watchdog, RAM, disk and root, each piece tied to the real failure that created it.
 - [Connecting clients](docs/connecting-clients.md) — public hostname, pairing-code handling, harmless probe, tool-count formula.
 - [Agent delivery protocol](docs/agent-delivery-protocol.md) — reports live in the workspace.
 - [Lifecycle and blockers](docs/lifecycle-and-blockers.md)
