@@ -78,6 +78,16 @@ class DelegateToolTests(unittest.TestCase):
         # The poll reply must stay tiny: that is the whole point.
         self.assertLess(len(json.dumps(status).encode()), 700)
 
+        # Delivery gate: compact report alone is not enough.
+        gated = self.call("workflow_delegate_report",
+                          {"mission_id": "D1", "report": REPORT})
+        self.assertTrue(gated["isError"])
+        self.assertIn("delivery gate", gated["content"][0]["text"])
+        report = self.workspace / prepared["report_path"]
+        report.parent.mkdir(parents=True, exist_ok=True)
+        report.write_text("# Verdict\nFixed.\n# Evidence\n42 tests.\n"
+                          "# Risks\nLegacy rounding.\n"
+                          "# Next step\nCold review.\n")
         accepted = self.payload("workflow_delegate_report",
                                 {"mission_id": "D1", "report": REPORT})
         self.assertTrue(accepted["accepted"])

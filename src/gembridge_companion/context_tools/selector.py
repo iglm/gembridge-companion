@@ -45,10 +45,17 @@ def _is_secret_name(name: str) -> bool:
 
 
 def _iter_files(root: Path) -> Iterable[Path]:
+    root = root.resolve()
     for dirpath, dirnames, filenames in os.walk(root):
-        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS]
+        dirnames[:] = [d for d in dirnames if d not in SKIP_DIRS
+                       and not (Path(dirpath) / d).is_symlink()]
         for name in filenames:
             p = Path(dirpath) / name
+            if p.is_symlink():
+                continue
+            resolved = p.resolve()
+            if resolved != root and root not in resolved.parents:
+                continue
             if _is_secret_name(name):
                 continue
             if p.suffix.lower() not in TEXT_SUFFIXES and name not in (

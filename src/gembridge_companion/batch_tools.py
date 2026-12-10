@@ -10,6 +10,7 @@ from __future__ import annotations
 import csv
 import hashlib
 import json
+import re
 from pathlib import Path
 from typing import Any, Dict, List
 
@@ -52,6 +53,17 @@ def claims_validate(path: Path) -> Dict[str, Any]:
             errors.append({"row": idx, "column": "estado",
                            "error": "unknown_status", "value": estado})
         valor = (row.get("valor") or "").strip()
+        if valor.lower() in {"na", "n/a", "null", "none", "-", "—"}:
+            declared = estado in _UNVERIFIED and any(
+                re.search(r"\bB-[A-Z][A-Z0-9_-]*\b", str(v or ""))
+                for v in row.values())
+            if not declared:
+                errors.append({"row": idx, "column": "valor",
+                               "error": "numeric_null_undeclared",
+                               "hint": "mark [por verificar] and cite a "
+                                       "blocker code like B-DATOS, or "
+                                       "provide the number"})
+            valor = ""
         if valor:
             try:
                 float(valor.replace(",", ".").replace("–", "-").split("-")[0])

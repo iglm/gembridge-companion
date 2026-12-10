@@ -70,7 +70,8 @@ def build_delegation(*, mission_id: str, batch_id: str, title: str,
                      constraints: List[str] | None = None,
                      acceptance_checks: List[str] | None = None,
                      max_report_bytes: Any = None,
-                     tool_prefix: str = "workflow__") -> Dict[str, Any]:
+                     tool_prefix: str = "workflow__",
+                     report_path: str = "") -> Dict[str, Any]:
     """Validate a delegation and render the compact dispatch prompt."""
     title, objective = title.strip(), objective.strip()
     worker, verifier, host = worker.strip(), verifier.strip(), host.strip()
@@ -92,6 +93,7 @@ def build_delegation(*, mission_id: str, batch_id: str, title: str,
     meta = {"host": host, "worker": worker, "verifier": verifier,
             "context_refs": refs, "constraints": limits,
             "acceptance_checks": checks, "max_report_bytes": cap,
+            "report_path": report_path,
             "protocol": "delegate-zero-wait/1"}
     refs_line = "\n".join(f"- {r}" for r in refs) or "- (none; ask, do not invent)"
     limits_line = "\n".join(f"- {c}" for c in limits) or "- none beyond house rules"
@@ -110,7 +112,7 @@ ACCEPTANCE CHECKS (all must pass; evidence, not opinion):
 HOW TO WORK:
 1. Claim it: {tool_prefix}workflow_mission_transition mission_id={mission_id} batch_id={batch_id} target_status=in-progress.
 2. Do the heavy work in the workspace. Checkpoint before editing. No publishing, sending, spending, deleting or credential work unless the objective says so in writing.
-3. Report ONLY through {tool_prefix}workflow_delegate_report with mission_id={mission_id}, batch_id={batch_id} and a report under {cap} bytes total: outcome (in-verification|blocked), summary (<={MAX_SUMMARY_CHARS} chars), diff[], tests[], risks[], next_step, files_changed[]. Headlines only; logs and long evidence stay in workspace files named in files_changed.
+3. Before reporting, save the FULL report (verdict, evidence, risks, next step) in the workspace at {report_path or "the declared report deliverable path"}; chat-only delivery is rejected by the delivery gate. Then report through {tool_prefix}workflow_delegate_report with mission_id={mission_id}, batch_id={batch_id} and a compact report under {cap} bytes total: outcome (in-verification|blocked), summary (<={MAX_SUMMARY_CHARS} chars), diff[], tests[], risks[], next_step, files_changed[] including the full report path. Headlines only; logs and long evidence stay in workspace files named in files_changed.
 4. If blocked, outcome=blocked plus blocker{{reason, unblocked_by, advances_while_blocked[]}}.
 5. Never call workflow_mission_complete and never mark done. {verifier} reviews cold against the acceptance checks."""
     return {"meta": meta, "dispatch_prompt": prompt,

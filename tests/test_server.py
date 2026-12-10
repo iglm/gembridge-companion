@@ -87,6 +87,16 @@ class ServerTests(unittest.TestCase):
                         {"mission_id": "M1", "batch_id": "B1"})
         self.assertTrue(bad["isError"])
 
+        # Chat-only delivery is rejected by the delivery gate.
+        gated = self.call("workflow_mission_submit_verification", {
+            "mission_id": "M1", "batch_id": "B1", "result": RESULT})
+        self.assertTrue(gated["isError"])
+        self.assertIn("delivery gate", gated["content"][0]["text"])
+
+        report = self.workspace / created["report_path"]
+        report.parent.mkdir(parents=True, exist_ok=True)
+        report.write_text("# Verdict\nFixed.\n# Evidence\nTests green.\n"
+                          "# Risks\nNone known.\n# Next step\nShip it.\n")
         submitted = self.payload("workflow_mission_submit_verification", {
             "mission_id": "M1", "batch_id": "B1", "result": RESULT})
         self.assertEqual(submitted["mission"]["status"], "in-verification")

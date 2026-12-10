@@ -155,11 +155,12 @@ class MissionTemplate:
         if missing:
             raise ValueError(f"Faltan parametros obligatorios en plantilla '{self.template_id}': {missing}")
         rendered_objective = render_template_text(self.objective_template, parameters)
+        rendered_title = render_template_text(self.title, parameters)
         item = MissionItem(
             mission_id=mission_id,
             batch_id=batch_id,
             template_id=self.template_id,
-            title=self.title,
+            title=rendered_title,
             objective=rendered_objective,
             parameters=dict(parameters),
             status=status,
@@ -207,6 +208,8 @@ class StructuredResult:
     tests: List[str]
     risks: List[str]
     next_step: str
+    report: Optional[str] = None
+    report_sha256: Optional[str] = None
     recorded_at: str = field(default_factory=utc_now_iso)
 
     def to_dict(self) -> Dict[str, Any]:
@@ -231,6 +234,9 @@ class StructuredResult:
             tests=tests,
             risks=risks,
             next_step=next_step,
+            report=(str(data["report"]).strip() or None) if data.get("report") else None,
+            report_sha256=(str(data["report_sha256"]).strip().lower() or None)
+            if data.get("report_sha256") else None,
             recorded_at=str(data.get("recorded_at") or utc_now_iso()),
         )
 
@@ -249,6 +255,8 @@ class MissionItem:
     blocker: Optional[BlockerInfo] = None
     result: Optional[StructuredResult] = None
     reopened_from: Optional[str] = None
+    deliverables: List[Dict[str, Any]] = field(default_factory=list)
+    delivery_validation: Optional[Dict[str, Any]] = None
     history: List[Dict[str, Any]] = field(default_factory=list)
 
     def record_event(self, event_type: str, detail: str) -> None:
@@ -275,6 +283,8 @@ class MissionItem:
             "blocker": self.blocker.to_dict() if self.blocker else None,
             "result": self.result.to_dict() if self.result else None,
             "reopened_from": self.reopened_from,
+            "deliverables": [dict(d) for d in self.deliverables],
+            "delivery_validation": self.delivery_validation,
             "history": list(self.history),
         }
 
@@ -296,8 +306,15 @@ class MissionItem:
             blocker=BlockerInfo.from_dict(blocker_raw) if blocker_raw else None,
             result=StructuredResult.from_dict(result_raw) if result_raw else None,
             reopened_from=data.get("reopened_from"),
+            deliverables=[dict(d) for d in data.get("deliverables", [])
+                          if isinstance(d, dict)],
+            delivery_validation=data.get("delivery_validation")
+            if isinstance(data.get("delivery_validation"), dict) else None,
             history=list(data.get("history", [])),
         )
+
+
+SCHEMA_VERSION = 1
 
 
 @dataclass
@@ -305,12 +322,15 @@ class BatchQueue:
     queue_id: str
     domain: str
     batches: Dict[str, List[MissionItem]] = field(default_factory=dict)
+    schema_version: int = SCHEMA_VERSION
+    revision: int = 0
 
-    def add_mission(self, mission: MissionItem) -> None:
+    def add_mission(self, mission: MissionItem, record_event: bool = True) -> None:
         bucket = self.batches.setdefault(mission.batch_id, [])
         if any(m.mission_id == mission.mission_id for m in bucket):
             raise ValueError(f"Mision duplicada '{mission.mission_id}' en tanda '{mission.batch_id}'.")
-        mission.record_event("created", f"Agregada a tanda {mission.batch_id} en estado {mission.status.value}")
+        if record_event:
+            mission.record_event("created", f"Agregada a tanda {mission.batch_id} en estado {mission.status.value}")
         bucket.append(mission)
 
     def get_mission(self, batch_id: str, mission_id: str) -> MissionItem:
@@ -478,32 +498,56 @@ class BatchQueue:
             "verification_issues": verified_issues,
         }
 
+    def _save_json_unlocked(self, target: Path) -> Path:
+        target.parent.mkdir(parents=True, exist_ok=True)
+        self.schema_version = SCHEMA_VERSION
+        self.revision += 1
+        payload = {
+            "schema_version": self.schema_version,
+            "revision": self.revision,
+            "queue_id": self.queue_id,
+            "domain": self.domain,
+            "batches": {
+                b_id: [m.to_dict() for m in m_list]
+                for b_id, m_list in self.batches.items()
+            },
+        }
+        temp_file = target.parent / f".{target.name}.tmp.{os.getpid()}"
+        temp_file.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
+        os.replace(temp_file, target)
+        return target
+
     def save_json(self, path: str | Path, lock_timeout_sec: float = 5.0) -> Path:
         target = Path(path)
         lock_file = target.parent / f".{target.name}.lock"
         with file_lock(lock_file, timeout_sec=lock_timeout_sec):
-            target.parent.mkdir(parents=True, exist_ok=True)
-            payload = {
-                "queue_id": self.queue_id,
-                "domain": self.domain,
-                "batches": {
-                    b_id: [m.to_dict() for m in m_list]
-                    for b_id, m_list in self.batches.items()
-                },
-            }
-            temp_file = target.parent / f".{target.name}.tmp.{os.getpid()}"
-            temp_file.write_text(json.dumps(payload, indent=2, ensure_ascii=False), encoding="utf-8")
-            os.replace(temp_file, target)
-        return target
+            return self._save_json_unlocked(target)
+
+    @classmethod
+    def _load_json_unlocked(cls, target: Path) -> "BatchQueue":
+        raw = json.loads(target.read_text(encoding="utf-8"))
+        if not isinstance(raw, dict):
+            raise ValueError("queue.json must contain a JSON object")
+        version = raw.get("schema_version", 0)  # legacy files: no version
+        if not isinstance(version, int) or version < 0:
+            raise ValueError(f"invalid queue schema_version: {version!r}")
+        if version > SCHEMA_VERSION:
+            raise ValueError(
+                f"queue schema_version {version} is newer than supported "
+                f"{SCHEMA_VERSION}; upgrade gembridge-companion")
+        queue = cls(queue_id=str(raw["queue_id"]), domain=str(raw["domain"]),
+                    schema_version=SCHEMA_VERSION,
+                    revision=int(raw.get("revision") or 0))
+        for b_id, m_list in raw.get("batches", {}).items():
+            for m_data in m_list:
+                # Loading must not fabricate 'created' history events.
+                queue.add_mission(MissionItem.from_dict(m_data),
+                                  record_event=False)
+        return queue
 
     @classmethod
     def load_json(cls, path: str | Path, lock_timeout_sec: float = 5.0) -> "BatchQueue":
         target = Path(path)
         lock_file = target.parent / f".{target.name}.lock"
         with file_lock(lock_file, timeout_sec=lock_timeout_sec):
-            raw = json.loads(target.read_text(encoding="utf-8"))
-        queue = cls(queue_id=str(raw["queue_id"]), domain=str(raw["domain"]))
-        for b_id, m_list in raw.get("batches", {}).items():
-            for m_data in m_list:
-                queue.add_mission(MissionItem.from_dict(m_data))
-        return queue
+            return cls._load_json_unlocked(target)

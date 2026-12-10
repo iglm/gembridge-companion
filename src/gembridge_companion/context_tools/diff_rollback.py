@@ -10,6 +10,7 @@ from __future__ import annotations
 import difflib
 import hashlib
 import json
+import re
 import shutil
 from datetime import datetime, timezone
 from pathlib import Path
@@ -22,10 +23,28 @@ def _root(root: str | Path) -> Path:
     return Path(root).resolve()
 
 
+_CHECKPOINT_ID_RX = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,127}$")
+
+
 def _safe_rel(root: Path, rel: str) -> Path:
+    if Path(rel).is_absolute():
+        raise ValueError(f"path escapes workspace: {rel}")
     target = (root / rel).resolve()
     if root != target and root not in target.parents:
         raise ValueError(f"path escapes workspace: {rel}")
+    return target
+
+
+def _normalized_rel(root: Path, rel: str) -> str:
+    return _safe_rel(root, rel).relative_to(root).as_posix()
+
+
+def _stored_path(dest: Path, rel: str) -> Path:
+    if Path(rel).is_absolute() or ".." in Path(rel).parts:
+        raise ValueError(f"checkpoint manifest path escapes store: {rel}")
+    target = (dest / rel).resolve()
+    if target != dest.resolve() and dest.resolve() not in target.parents:
+        raise ValueError(f"checkpoint manifest path escapes store: {rel}")
     return target
 
 
@@ -43,12 +62,13 @@ def create_checkpoint(root: str | Path, paths: Sequence[str],
     dest.mkdir(parents=True, exist_ok=False)
     manifest = {"id": cid, "label": label, "files": {}}
     for rel in paths:
+        rel = _normalized_rel(root, rel)
         src = _safe_rel(root, rel)
         if not src.is_file():
             manifest["files"][rel] = {"exists": False}
             continue
         data = src.read_bytes()
-        out = dest / rel
+        out = _stored_path(dest, rel)
         out.parent.mkdir(parents=True, exist_ok=True)
         out.write_bytes(data)
         manifest["files"][rel] = {"exists": True, "sha256": _sha(data),
@@ -74,11 +94,32 @@ def list_checkpoints(root: str | Path) -> List[dict]:
 
 
 def _load(root: Path, checkpoint_id: str) -> tuple[Path, dict]:
-    dest = root / STORE / checkpoint_id
+    if not _CHECKPOINT_ID_RX.match(checkpoint_id) or ".." in checkpoint_id:
+        raise ValueError(f"invalid checkpoint_id: {checkpoint_id!r}")
+    dest = (root / STORE / checkpoint_id).resolve()
+    store = (root / STORE).resolve()
+    if store not in dest.parents:
+        raise ValueError(f"invalid checkpoint_id: {checkpoint_id!r}")
     mf = dest / "manifest.json"
     if not mf.is_file():
         raise FileNotFoundError(f"checkpoint not found: {checkpoint_id}")
-    return dest, json.loads(mf.read_text(encoding="utf-8"))
+    manifest = json.loads(mf.read_text(encoding="utf-8"))
+    if not isinstance(manifest, dict) or manifest.get("id") != checkpoint_id \
+            or not isinstance(manifest.get("files"), dict):
+        raise ValueError(f"corrupt checkpoint manifest: {checkpoint_id}")
+    for rel, meta in manifest["files"].items():
+        _safe_rel(root, rel)
+        _stored_path(dest, rel)
+        if meta.get("exists"):
+            stored = _stored_path(dest, rel)
+            if not stored.is_file():
+                raise ValueError(f"checkpoint file missing: {rel}")
+            data = stored.read_bytes()
+            if meta.get("sha256") != _sha(data) \
+                    or meta.get("bytes") != len(data):
+                raise ValueError(
+                    f"checkpoint hash mismatch for {rel}; refusing to use it")
+    return dest, manifest
 
 
 def diff_checkpoint(root: str | Path, checkpoint_id: str) -> str:
@@ -87,7 +128,7 @@ def diff_checkpoint(root: str | Path, checkpoint_id: str) -> str:
     chunks: List[str] = []
     for rel, meta in sorted(manifest["files"].items()):
         current = _safe_rel(root, rel)
-        old = (dest / rel).read_bytes() if meta.get("exists") else b""
+        old = _stored_path(dest, rel).read_bytes() if meta.get("exists") else b""
         new = current.read_bytes() if current.is_file() else b""
         if _sha(old) == _sha(new):
             continue
@@ -120,7 +161,7 @@ def rollback(root: str | Path, checkpoint_id: str,
         target = _safe_rel(root, rel)
         if meta.get("exists"):
             target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(dest / rel, target)
+            shutil.copyfile(_stored_path(dest, rel), target)
             restored.append(rel)
         elif target.is_file():
             target.unlink()

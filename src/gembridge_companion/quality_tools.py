@@ -21,13 +21,48 @@ _SECRET_PATTERNS = [
 _TEXT_SUFFIXES = {".md", ".txt", ".csv", ".json", ".py", ".yml", ".yaml", ".toml"}
 
 
+NULL_TOKENS = {"na", "n/a", "null", "none", "-", "—"}
+_UNVERIFIED = {"[por verificar]", "por verificar", "unverified"}
+_BLOCKER_RX = re.compile(r"\bB-[A-Z][A-Z0-9_-]*\b")
+
+
+def _null_is_declared(row: Dict[str, Any], status_column: str | None) -> bool:
+    """A numeric null is honest only as unverified + coded blocker."""
+    status = ""
+    if status_column:
+        status = (row.get(status_column) or "").strip().lower()
+    if not status:
+        status = (row.get("estado") or row.get("status") or "").strip().lower()
+    if status not in _UNVERIFIED:
+        return False
+    return any(_BLOCKER_RX.search(str(v or "")) for v in row.values())
+
+
 def privacy_guard(paths: List[Path], denylist: List[str] | None = None) -> Dict[str, Any]:
     findings = []
+    errors = []
     scanned = 0
     deny = [d for d in (denylist or []) if d.strip()]
     for path in paths:
-        files = [path] if path.is_file() else sorted(
-            p for p in path.rglob("*") if p.is_file() and p.suffix.lower() in _TEXT_SUFFIXES)
+        if not path.exists():
+            errors.append({"path": str(path), "error": "path_not_found"})
+            continue
+        root = path.resolve() if path.is_dir() else path.parent.resolve()
+        if path.is_file():
+            candidates = [path]
+        else:
+            candidates = sorted(
+                p for p in path.rglob("*")
+                if p.suffix.lower() in _TEXT_SUFFIXES
+                and (p.is_file() or p.is_symlink()))
+        files = []
+        for p in candidates:
+            resolved = p.resolve()
+            if resolved != root and root not in resolved.parents:
+                errors.append({"path": str(p), "error": "symlink_escapes_scan_root"})
+                continue
+            if p.is_file():
+                files.append(p)
         for f in files:
             scanned += 1
             try:
@@ -41,7 +76,10 @@ def privacy_guard(paths: List[Path], denylist: List[str] | None = None) -> Dict[
                 for term in deny:
                     if term.lower() in line.lower():
                         findings.append({"file": str(f), "line": i, "rule": "denylist"})
-    return {"clean": not findings, "scanned_files": scanned, "findings": findings}
+    if scanned == 0:
+        errors.append({"path": None, "error": "nothing_scanned"})
+    return {"clean": not findings and not errors and scanned > 0,
+            "scanned_files": scanned, "findings": findings, "errors": errors}
 
 
 def csv_schema_validate(path: Path, required_columns: List[str],
@@ -61,7 +99,14 @@ def csv_schema_validate(path: Path, required_columns: List[str],
             errors.append({"row": idx, "column": None, "error": "extra_fields_unquoted_commas"})
         for col in numeric_columns or []:
             val = (row.get(col) or "").strip()
-            if val:
+            if val.lower() in NULL_TOKENS:
+                if not _null_is_declared(row, status_column):
+                    errors.append({"row": idx, "column": col,
+                                   "error": "numeric_null_undeclared",
+                                   "hint": "mark the row unverified and cite a "
+                                           "blocker code like B-DATA, or "
+                                           "provide the number"})
+            elif val:
                 try:
                     float(val.replace(",", "."))
                 except ValueError:

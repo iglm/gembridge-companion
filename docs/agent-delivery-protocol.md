@@ -44,6 +44,35 @@ If a delivery arrives only as chat text, it is returned with one
 instruction: save it in the workspace and register the path. That is a
 mechanical fix, not a re-do of the work.
 
+## The gate is mechanical, not prose
+
+Since the delivery-gate release, the companion enforces this rule in
+code instead of trusting agents to remember it:
+
+- **Deliverables are declared at mission creation.** By default every
+  mission gets a report deliverable at
+  `reports/<mission-id>/REPORT-<owner>-<YYYY-MM-DD>.md`; callers may
+  declare more (`deliverables: [{path, kind, required_sections?,
+  sha256?}]` with kind `report|csv|json|file`). An empty list is
+  rejected, and a report deliverable is always present.
+- **Submit-verification is gated.** `workflow_mission_submit_verification`,
+  a transition to `in-verification`, and `workflow_delegate_report`
+  all reject the submission when a declared deliverable is missing,
+  empty, escapes the workspace, lacks the minimum report sections
+  (verdict, evidence, risks, next step — English or Spanish), or
+  mismatches a declared sha256. The mission stays in progress; the
+  error names exactly what to fix.
+- **Validators run by the machine.** CSV deliverables run claims or
+  schema validation, JSON must parse, and every deliverable passes the
+  privacy guard. Results are attached to the mission as
+  `delivery_validation` with per-file sha256 — attached by the
+  companion, never summarized by the producer.
+- **Numeric nulls must be declared.** `NA` in a numeric CSV column is
+  an error unless the row is marked unverified and cites a coded
+  blocker (for example `B-DATA`). Silence is not a null.
+- Missions created before declared deliverables keep working; their
+  validation record is marked `legacy`.
+
 ## What a report contains
 
 ```markdown

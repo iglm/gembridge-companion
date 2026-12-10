@@ -14,11 +14,16 @@ No secrets are read, stored, or required.
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import os
+import re
 import sys
+import unicodedata
+from contextlib import contextmanager
+from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Callable, Dict, Optional
+from typing import Any, Callable, Dict, Iterator, Optional
 
 from . import __version__
 from .blocker_inbox import build_blocker_inbox, render_blocker_inbox_markdown
@@ -26,7 +31,8 @@ from .context_tools import (build_resume_cards, create_checkpoint,
                             diff_checkpoint, opening_brief_text, profile_csv,
                             render_selection_markdown, rollback,
                             select_context)
-from .mission_queue import BatchQueue, MissionItem, MissionStatus
+from .mission_queue import (BatchQueue, MissionItem, MissionStatus,
+                            file_lock, utc_now_iso)
 from .batch_tools import claims_validate, evidence_pack, prompt_render
 from .quality_tools import claim_ledger_audit, csv_schema_validate, privacy_guard
 from .inspector_tools import decimal_locale_guard, doi_syntax_check, link_integrity_check
@@ -73,6 +79,172 @@ class Companion:
         self.state_dir.mkdir(parents=True, exist_ok=True)
         queue.save_json(self.queue_path)
 
+    @contextmanager
+    def _transaction(self) -> Iterator[BatchQueue]:
+        """Load-modify-save under one lock: no lost updates between
+        processes. Saves only when the body completes without raising."""
+        self.state_dir.mkdir(parents=True, exist_ok=True)
+        lock_file = self.state_dir / ".queue.json.lock"
+        with file_lock(lock_file):
+            if self.queue_path.is_file():
+                queue = BatchQueue._load_json_unlocked(self.queue_path)
+            else:
+                queue = BatchQueue(queue_id="companion", domain="generic")
+            yield queue
+            queue._save_json_unlocked(self.queue_path)
+
+    # -- delivery gate (tanda A) ------------------------------------------
+    @staticmethod
+    def _slug(value: str) -> str:
+        return re.sub(r"[^A-Za-z0-9._-]+", "-", value).strip("-") or "mission"
+
+    def _default_report_path(self, mission_id: str, owner: str) -> str:
+        day = datetime.now(timezone.utc).strftime("%Y-%m-%d")
+        return (f"reports/{self._slug(mission_id)}/"
+                f"REPORT-{self._slug(owner)}-{day}.md")
+
+    def _normalize_deliverables(self, raw: Any, mission_id: str,
+                                owner: str) -> list:
+        if raw is None:
+            return [{"path": self._default_report_path(mission_id, owner),
+                     "kind": "report"}]
+        if not isinstance(raw, list) or not raw:
+            raise ValueError(
+                "deliverables must be a non-empty list; every mission "
+                "declares its deliverables at creation (default: a report "
+                "in the workspace)")
+        out = []
+        for item in raw:
+            if isinstance(item, str):
+                item = {"path": item}
+            if not isinstance(item, dict) or not str(item.get("path") or "").strip():
+                raise ValueError(f"invalid deliverable: {item!r}")
+            path = str(item["path"]).strip()
+            self._workspace_path(path)  # confinement check at declaration
+            kind = str(item.get("kind") or
+                       ("report" if path.lower().endswith((".md", ".txt"))
+                        else "csv" if path.lower().endswith(".csv")
+                        else "json" if path.lower().endswith(".json")
+                        else "file"))
+            entry = {"path": path, "kind": kind}
+            if item.get("required_sections"):
+                entry["required_sections"] = [str(x) for x in
+                                              item["required_sections"]]
+            if item.get("sha256"):
+                entry["sha256"] = str(item["sha256"]).strip().lower()
+            out.append(entry)
+        if not any(d["kind"] == "report" for d in out):
+            out.insert(0, {"path": self._default_report_path(mission_id, owner),
+                           "kind": "report"})
+        return out
+
+    @staticmethod
+    def _fold(text: str) -> str:
+        return "".join(c for c in unicodedata.normalize("NFKD", text.lower())
+                       if not unicodedata.combining(c))
+
+    def _validate_delivery(self, mission: MissionItem,
+                           result_data: Optional[Dict[str, Any]]) -> Dict[str, Any]:
+        """Mechanical delivery gate: declared deliverables must exist in
+        the workspace, pass deterministic validators, and match any
+        declared hash. Returns the validation record attached by the
+        machine (never summarized by the producer)."""
+        if not mission.deliverables:
+            return {"checked_at": utc_now_iso(), "ok": True, "legacy": True,
+                    "note": "mission predates declared deliverables",
+                    "deliverables": [], "errors": []}
+        errors: list = []
+        checked: list = []
+        report_paths = [d["path"] for d in mission.deliverables
+                        if d.get("kind") == "report"]
+        if result_data and result_data.get("report"):
+            if str(result_data["report"]).strip() not in report_paths:
+                errors.append(
+                    f"result.report {result_data['report']!r} is not the "
+                    f"declared report deliverable {report_paths}")
+        for deliverable in mission.deliverables:
+            rel = deliverable["path"]
+            entry: Dict[str, Any] = {"path": rel,
+                                     "kind": deliverable.get("kind", "file"),
+                                     "validators": []}
+            try:
+                path = self._workspace_path(rel)
+            except ValueError as exc:
+                errors.append(str(exc))
+                checked.append(entry)
+                continue
+            if not path.is_file():
+                errors.append(
+                    f"deliverable missing in workspace: {rel} (chat-only "
+                    "delivery does not count; save the full report there)")
+                checked.append(entry)
+                continue
+            data = path.read_bytes()
+            entry["bytes"] = len(data)
+            entry["sha256"] = hashlib.sha256(data).hexdigest()
+            if not data.strip():
+                errors.append(f"deliverable is empty: {rel}")
+            declared = deliverable.get("sha256")
+            if declared and declared != entry["sha256"]:
+                errors.append(f"deliverable hash mismatch: {rel}")
+            if result_data and result_data.get("report_sha256") \
+                    and rel in report_paths \
+                    and str(result_data["report_sha256"]).strip().lower() \
+                    != entry["sha256"]:
+                errors.append(f"result.report_sha256 does not match {rel}")
+            kind = deliverable.get("kind", "file")
+            if kind == "report":
+                text = self._fold(data.decode("utf-8", "ignore"))
+                groups = {
+                    "verdict": ("verdict", "veredicto", "result", "resultado"),
+                    "evidence": ("evidence", "evidencia"),
+                    "risks": ("risks", "riesgos"),
+                    "next_step": ("next step", "siguiente paso"),
+                }
+                missing = [name for name, words in groups.items()
+                           if not any(w in text for w in words)]
+                for section in deliverable.get("required_sections") or []:
+                    if self._fold(str(section)) not in text:
+                        missing.append(str(section))
+                entry["validators"].append(
+                    {"name": "report_sections", "ok": not missing,
+                     "missing": missing})
+                if missing:
+                    errors.append(
+                        f"report {rel} missing sections: {missing}")
+            elif kind == "csv":
+                head = data.decode("utf-8-sig", "ignore").splitlines()[:1]
+                if head and "afirmacion" in head[0]:
+                    outcome = claims_validate(path)
+                    vname = "claims_validate"
+                else:
+                    outcome = csv_schema_validate(path, [])
+                    vname = "csv_schema_validate"
+                entry["validators"].append(
+                    {"name": vname, "ok": bool(outcome.get("valid")),
+                     "rows": outcome.get("rows"),
+                     "errors": outcome.get("errors", [])[:20]})
+                if not outcome.get("valid"):
+                    errors.append(f"csv deliverable {rel} failed {vname}: "
+                                  f"{outcome.get('errors', [])[:5]}")
+            elif kind == "json":
+                try:
+                    json.loads(data.decode("utf-8"))
+                    entry["validators"].append({"name": "json_parse", "ok": True})
+                except (ValueError, UnicodeDecodeError):
+                    entry["validators"].append({"name": "json_parse", "ok": False})
+                    errors.append(f"json deliverable does not parse: {rel}")
+            guard = privacy_guard([path])
+            entry["validators"].append(
+                {"name": "privacy_guard", "ok": bool(guard["clean"]),
+                 "scanned_files": guard["scanned_files"],
+                 "findings": guard["findings"][:20]})
+            if not guard["clean"]:
+                errors.append(f"privacy_guard not clean for {rel}")
+            checked.append(entry)
+        return {"checked_at": utc_now_iso(), "ok": not errors,
+                "deliverables": checked, "errors": errors}
+
     def _workspace_path(self, raw: Optional[str]) -> Path:
         """Resolve a caller-supplied path inside the workspace root."""
         candidate = Path(raw).expanduser() if raw else self.workspace
@@ -95,7 +267,6 @@ class Companion:
             for name, t in sorted(templates.items())]}
 
     def workflow_mission_create(self, args: Dict[str, Any]) -> Dict[str, Any]:
-        queue = self._load_queue()
         batch_id = str(args.get("batch_id") or "default")
         mission_id = str(args["mission_id"])
         owner = args.get("owner")
@@ -119,9 +290,12 @@ class Companion:
                 status=MissionStatus.LISTA,
                 owner=str(owner or "producer"),
                 verification_checks=list(args.get("verification_checks") or []))
-        queue.add_mission(mission)
-        self._save_queue(queue)
-        return {"mission": _mission_dict(mission)}
+        mission.deliverables = self._normalize_deliverables(
+            args.get("deliverables"), mission_id, mission.owner)
+        with self._transaction() as queue:
+            queue.add_mission(mission)
+        return {"mission": _mission_dict(mission),
+                "report_path": mission.deliverables[0]["path"]}
 
     def workflow_mission_list(self, args: Dict[str, Any]) -> Dict[str, Any]:
         queue = self._load_queue()
@@ -148,27 +322,48 @@ class Companion:
         return {"missions": missions, "batches": summaries}
 
     def workflow_mission_next(self, args: Dict[str, Any]) -> Dict[str, Any]:
-        queue = self._load_queue()
         batch_id = args.get("batch_id")
-        for b_id in sorted(queue.batches):
-            if batch_id and b_id != batch_id:
-                continue
-            for m in queue.batches[b_id]:
-                if m.status == MissionStatus.LISTA:
-                    if args.get("claim"):
+        if not args.get("claim"):
+            queue = self._load_queue()
+            for b_id in sorted(queue.batches):
+                if batch_id and b_id != batch_id:
+                    continue
+                for m in queue.batches[b_id]:
+                    if m.status == MissionStatus.LISTA:
+                        return {"mission": _mission_dict(m)}
+            return {"mission": None,
+                    "note": "No ready mission. Create one or unblock a blocked one."}
+        with self._transaction() as queue:
+            for b_id in sorted(queue.batches):
+                if batch_id and b_id != batch_id:
+                    continue
+                for m in queue.batches[b_id]:
+                    if m.status == MissionStatus.LISTA:
                         queue.transition(b_id, m.mission_id,
                                          MissionStatus.EN_CURSO)
-                        self._save_queue(queue)
-                    return {"mission": _mission_dict(m)}
-        return {"mission": None,
-                "note": "No ready mission. Create one or unblock a blocked one."}
+                        return {"mission": _mission_dict(m)}
+            return {"mission": None,
+                    "note": "No ready mission. Create one or unblock a blocked one."}
 
     def _transition(self, args: Dict[str, Any],
                     target: MissionStatus) -> Dict[str, Any]:
-        queue = self._load_queue()
         batch_id = str(args.get("batch_id") or "default")
         mission_id = str(args["mission_id"])
+        with self._transaction() as queue:
+            return self._transition_locked(queue, args, target,
+                                           batch_id, mission_id)
+
+    def _transition_locked(self, queue: BatchQueue, args: Dict[str, Any],
+                           target: MissionStatus, batch_id: str,
+                           mission_id: str) -> Dict[str, Any]:
         mission = queue.get_mission(batch_id, mission_id)
+        if target == MissionStatus.EN_VERIFICACION:
+            validation = self._validate_delivery(mission, args.get("result"))
+            mission.delivery_validation = validation
+            if not validation["ok"]:
+                raise ValueError(
+                    "delivery gate rejected submission: "
+                    + "; ".join(validation["errors"]))
         if target == MissionStatus.TERMINADA:
             verifier = str(args.get("verifier") or args.get("actor") or "").strip()
             if not verifier:
@@ -185,7 +380,6 @@ class Companion:
         queue.transition(batch_id, mission_id, target,
                          blocker_data=args.get("blocker"),
                          result_data=args.get("result"))
-        self._save_queue(queue)
         return {"mission": _mission_dict(mission)}
 
     def workflow_mission_transition(self, args: Dict[str, Any]) -> Dict[str, Any]:
@@ -333,8 +527,9 @@ class Companion:
             constraints=list(args.get("constraints") or []),
             acceptance_checks=list(args.get("acceptance_checks") or []),
             max_report_bytes=args.get("max_report_bytes"),
-            tool_prefix=str(args.get("tool_prefix") or "workflow__"))
-        queue = self._load_queue()
+            tool_prefix=str(args.get("tool_prefix") or "workflow__"),
+            report_path=self._default_report_path(
+                mission_id, str(args.get("worker") or "worker")))
         mission = MissionItem(
             mission_id=mission_id, batch_id=batch_id,
             template_id="delegate-zero-wait",
@@ -342,9 +537,12 @@ class Companion:
             parameters={"delegation": built["meta"]},
             status=MissionStatus.LISTA, owner=built["meta"]["worker"],
             verification_checks=built["meta"]["acceptance_checks"])
-        queue.add_mission(mission)
-        self._save_queue(queue)
+        mission.deliverables = self._normalize_deliverables(
+            args.get("deliverables"), mission_id, mission.owner)
+        with self._transaction() as queue:
+            queue.add_mission(mission)
         return {"mission_id": mission_id, "batch_id": batch_id,
+                "report_path": mission.deliverables[0]["path"],
                 "status": "ready", "worker": built["meta"]["worker"],
                 "verifier": built["meta"]["verifier"],
                 "dispatch_prompt": built["dispatch_prompt"],
@@ -360,7 +558,11 @@ class Companion:
 
     def workflow_delegate_report(self, args: Dict[str, Any]) -> Dict[str, Any]:
         """Accept the worker's compact report; move to verification/blocked."""
-        queue = self._load_queue()
+        with self._transaction() as queue:
+            return self._delegate_report_locked(queue, args)
+
+    def _delegate_report_locked(self, queue: BatchQueue,
+                                args: Dict[str, Any]) -> Dict[str, Any]:
         batch_id, mission = self._find_mission(
             queue, str(args["mission_id"]),
             str(args["batch_id"]) if args.get("batch_id") else None)
@@ -386,15 +588,20 @@ class Companion:
             queue.transition(batch_id, mission.mission_id,
                              MissionStatus.BLOQUEADA,
                              blocker_data=report["blocker"])
-            self._save_queue(queue)
             return {**compact_status(_mission_dict(mission)),
                     "accepted": True}
+        result_data = {"diff": report["diff"], "tests": report["tests"],
+                       "risks": report["risks"],
+                       "next_step": report["next_step"]}
+        validation = self._validate_delivery(mission, result_data)
+        mission.delivery_validation = validation
+        if not validation["ok"]:
+            raise ValueError(
+                "delivery gate rejected delegate report: "
+                + "; ".join(validation["errors"]))
         queue.transition(
             batch_id, mission.mission_id, MissionStatus.EN_VERIFICACION,
-            result_data={"diff": report["diff"], "tests": report["tests"],
-                         "risks": report["risks"],
-                         "next_step": report["next_step"]})
-        self._save_queue(queue)
+            result_data=result_data)
         return {**compact_status(_mission_dict(mission)), "accepted": True,
                 "review_prompt": review_prompt(
                     mission.mission_id, batch_id, meta, report)}
@@ -408,10 +615,23 @@ def _schema(properties: Dict[str, Any], required: Optional[list] = None) -> Dict
 _STR = {"type": "string"}
 _STR_LIST = {"type": "array", "items": {"type": "string"}}
 _RESULT = {"type": "object", "description":
-           "Structured evidence: diff[], tests[], risks[], next_step",
+           "Structured evidence: diff[], tests[], risks[], next_step, "
+           "optional report (declared workspace report path) and "
+           "report_sha256",
            "properties": {"diff": _STR_LIST, "tests": _STR_LIST,
-                          "risks": _STR_LIST, "next_step": _STR},
+                          "risks": _STR_LIST, "next_step": _STR,
+                          "report": _STR, "report_sha256": _STR},
            "required": ["diff", "tests", "risks", "next_step"]}
+_DELIVERABLES = {"type": "array", "description":
+                 "Declared deliverables checked mechanically at "
+                 "submit-verification: [{path, kind: report|csv|json|file, "
+                 "required_sections?, sha256?}]. Default: a full report at "
+                 "reports/<mission_id>/REPORT-<owner>-<date>.md",
+                 "items": {"type": "object",
+                           "properties": {"path": _STR, "kind": _STR,
+                                          "required_sections": _STR_LIST,
+                                          "sha256": _STR},
+                           "required": ["path"]}}
 _BLOCKER = {"type": "object", "description":
             "Coded blocker: reason, unblocked_by, advances_while_blocked[]",
             "properties": {"reason": _STR, "unblocked_by": _STR,
@@ -423,11 +643,12 @@ TOOLS: list[Dict[str, Any]] = [
      "description": "List generic mission templates (refactor, review, bugfix, migration, onboarding, release) with required parameters and verification checks.",
      "inputSchema": _schema({})},
     {"name": "workflow_mission_create", "readOnly": False,
-     "description": "Create a mission in 'ready' status, either from a generic template (template + parameters) or manually (title + objective). Owner is the producer.",
+     "description": "Create a mission in 'ready' status, either from a generic template (template + parameters) or manually (title + objective). Owner is the producer. Deliverables are declared here (default: full report in workspace) and checked mechanically at submit-verification.",
      "inputSchema": _schema({
          "mission_id": _STR, "batch_id": _STR, "template": _STR,
          "parameters": {"type": "object"}, "title": _STR, "objective": _STR,
-         "owner": _STR, "verification_checks": _STR_LIST}, ["mission_id"])},
+         "owner": _STR, "verification_checks": _STR_LIST,
+         "deliverables": _DELIVERABLES}, ["mission_id"])},
     {"name": "workflow_mission_list", "readOnly": True,
      "description": "List missions (optionally filtered by batch_id/status) with per-batch status counts and mechanical-verification issues.",
      "inputSchema": _schema({"batch_id": _STR, "status": _STR})},
@@ -442,7 +663,7 @@ TOOLS: list[Dict[str, Any]] = [
          "blocker": _BLOCKER, "result": _RESULT, "verifier": _STR},
          ["mission_id", "target_status"])},
     {"name": "workflow_mission_submit_verification", "readOnly": False,
-     "description": "Submit an in-progress mission for verification. Structured evidence (result.diff/tests/risks/next_step) is mandatory.",
+     "description": "Submit an in-progress mission for verification. Structured evidence is mandatory and the delivery gate rejects chat-only delivery: declared deliverables must exist in the workspace and pass deterministic validators.",
      "inputSchema": _schema({"mission_id": _STR, "batch_id": _STR,
                              "result": _RESULT}, ["mission_id", "result"])},
     {"name": "workflow_mission_complete", "readOnly": False,
@@ -515,7 +736,8 @@ TOOLS: list[Dict[str, Any]] = [
          "objective": _STR, "worker": _STR, "verifier": _STR, "host": _STR,
          "context_refs": _STR_LIST, "constraints": _STR_LIST,
          "acceptance_checks": _STR_LIST,
-         "max_report_bytes": {"type": "integer"}, "tool_prefix": _STR},
+         "max_report_bytes": {"type": "integer"}, "tool_prefix": _STR,
+         "deliverables": _DELIVERABLES},
          ["mission_id", "title", "objective", "worker", "verifier",
           "acceptance_checks"])},
     {"name": "workflow_delegate_status", "readOnly": True,
@@ -544,12 +766,20 @@ class McpServer:
     def __init__(self, companion: Companion):
         self.companion = companion
 
-    def handle(self, message: Dict[str, Any]) -> Optional[Dict[str, Any]]:
+    def handle(self, message: Any) -> Optional[Dict[str, Any]]:
+        if not isinstance(message, dict):
+            return {"jsonrpc": "2.0", "id": None,
+                    "error": {"code": -32600,
+                              "message": "invalid request: not an object"}}
         method = message.get("method", "")
         msg_id = message.get("id")
         if msg_id is None:  # notification: never respond
             return None
         params = message.get("params") or {}
+        if not isinstance(params, dict):
+            return {"jsonrpc": "2.0", "id": msg_id,
+                    "error": {"code": -32602,
+                              "message": "invalid params: not an object"}}
         try:
             if method == "initialize":
                 result = {
@@ -581,6 +811,10 @@ class McpServer:
     def _call_tool(self, params: Dict[str, Any]) -> Dict[str, Any]:
         name = str(params.get("name") or "")
         arguments = params.get("arguments") or {}
+        if not isinstance(arguments, dict):
+            return {"content": [{"type": "text",
+                                 "text": "error: arguments must be an object"}],
+                    "isError": True}
         handler: Optional[Callable[[Dict[str, Any]], Dict[str, Any]]] = \
             getattr(self.companion, name, None)
         if handler is None or name not in {t["name"] for t in TOOLS}:

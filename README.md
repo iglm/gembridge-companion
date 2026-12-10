@@ -159,7 +159,11 @@ workspace saves its full report as Markdown inside the workspace
 (e.g. `reports/<mission-id>/REPORT-<agent>-<YYYY-MM-DD>.md`),
 registers it in the companion leaving the mission `in-verification`,
 and answers the human with the exact path, the mission ID, and a
-one-line verdict — so the next agent reads the evidence directly
+one-line verdict — so the next agent reads the evidence directly.
+The companion enforces it mechanically: deliverables are declared at
+mission creation (default report path above) and submit-verification
+is rejected until they exist in the workspace and pass deterministic
+validators, with results attached as `delivery_validation`
 instead of the human relaying copy-paste between chats. The rule is
 taught in the connection prompt itself, repeated with a concrete
 path in every mission prompt, and enforced by a verifier checklist
