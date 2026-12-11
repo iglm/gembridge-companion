@@ -368,6 +368,77 @@ a quota calendar (`workflow_quota_calendar`) and terse schemas
 - [Privacy boundary](docs/privacy-boundary.md)
 - [Five-minute example](docs/five-minute-example.md)
 
+## 🔀 Flujos de trabajo
+
+Estos tres diagramas describen cómo se mueve una misión dentro de
+`gembridge-companion`: qué piezas participan, cómo entra el trabajo desde un
+cliente y cómo se comprueba antes de cerrarlo. La regla central es sencilla y
+no se negocia: quien produce una entrega no es quien la aprueba.
+
+### 1. Arquitectura
+
+El cliente de IA no habla directamente con los archivos ni con la cola: pasa
+por el hub MCP de GemBridge, y el companion aporta las piezas de continuidad
+(cola, bloqueos, contexto y compuerta de entrega) sobre ese canal.
+
+```mermaid
+flowchart TD
+  Cliente["🤖 Cliente IA<br/>(Muse, Gemini u otro)"]
+  Hub["🌉 GemBridge<br/>Local MCP Hub"]
+  Companion["🧩 gembridge-companion<br/>servidor MCP sin dependencias"]
+  Cola["📋 Cola de misiones<br/>estados y leases"]
+  Bloqueos["🚧 Bandeja de bloqueos<br/>códigos B-*"]
+  Contexto["🧠 Contexto y cuota<br/>checkpoints y recibos"]
+  Entrega["📄 Reportes en workspace<br/>evidencia estructurada"]
+  Cliente --> Hub
+  Hub --> Companion
+  Companion --> Cola
+  Companion --> Bloqueos
+  Companion --> Contexto
+  Companion --> Entrega
+```
+
+### 2. Flujo de trabajo y uso
+
+El recorrido normal de una misión es: el cliente reclama trabajo, el hub lo
+entrega a las herramientas del companion, el agente ejecuta con lease vigente
+y al final deja un reporte en el workspace, no solo un mensaje en el chat.
+
+```mermaid
+flowchart LR
+  A["1️⃣ Cliente reclama<br/>una misión lista"] --> B["2️⃣ Hub MCP<br/>enruta la llamada"]
+  B --> C["3️⃣ Herramientas<br/>claim · heartbeat · avance X/Y"]
+  C --> D["4️⃣ Ejecución<br/>con lease vigente"]
+  D --> E{"¿Bloqueo?"}
+  E -->|"Sí"| F["🚧 Bloqueo codificado<br/>visible, sin silencio"]
+  F --> C
+  E -->|"No"| G["5️⃣ Reporte en workspace<br/>diff · pruebas · riesgos"]
+  G --> H["6️⃣ En verificación<br/>espera dictamen"]
+```
+
+### 3. Verificación y calidad
+
+La entrega pasa primero por compuertas mecánicas (evidencia completa, lease
+vigente, hash del reporte) y después por el juicio de un verificador distinto
+del productor. Si algo falla, vuelve como corrección concreta, no como cierre
+disfrazado; la CI del repositorio respalda el código que sostiene todo esto.
+
+```mermaid
+flowchart TD
+  Prod["🛠️ Productor entrega<br/>reporte + evidencia"] --> Hash["🔐 Hash y relectura<br/>del reporte en workspace"]
+  Hash --> Mec{"¿Compuerta mecánica<br/>en verde?"}
+  Mec -->|"No"| Corr["↩️ Corrección pedida<br/>con motivo concreto"]
+  Corr --> Prod
+  Mec -->|"Sí"| Verif["🧑‍⚖️ Verificador distinto<br/>revisa contra la fuente"]
+  Verif --> Dict{"¿Dictamen<br/>aprobado?"}
+  Dict -->|"No"| Corr
+  Dict -->|"Sí"| Cierre["✅ Cierre con hash<br/>cierre registrado e idempotente"]
+  CI["🤖 CI en GitHub Actions<br/>pruebas en cada cambio"] -.->|"respalda"| Hash
+```
+
+Más detalle del sistema completo en
+[docs/agent-operating-system.md](docs/agent-operating-system.md).
+
 ## License
 
 [MIT](LICENSE). GemBridge is MIT-licensed by mingzi206-gh; this companion
