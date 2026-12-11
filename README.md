@@ -1,5 +1,7 @@
 # gembridge-companion
 
+<!-- mcp-name: cloud.lucasmateo/gembridge-companion -->
+
 A standalone **stdio MCP companion server** that adds a workflow-continuity
 layer next to [GemBridge](https://github.com/mingzi206-gh/GemBridge):
 a mission queue with enforced state transitions and mandatory verification
