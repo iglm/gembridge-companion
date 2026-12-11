@@ -50,6 +50,9 @@ from .p1_tools import (build_index, delta_read, disposable_context,
                        etag_of, line_hashes, query_index, quota_calendar,
                        route_phase, terse_description,
                        verify_incremental)
+from .ops_patterns import (delivery_receipt as make_delivery_receipt,
+                           quota_readiness, self_update_check,
+                           verify_delivery_receipt, watchdog_decision)
 
 # English status names exposed over MCP <-> internal state-machine values.
 STATUS_EN_TO_INTERNAL = {
@@ -986,6 +989,42 @@ class Companion:
     def workflow_quota_calendar(self, args):
         return quota_calendar(args.get("pools") or [])
 
+    def workflow_watchdog_decision(self, args):
+        return watchdog_decision(
+            args.get("consecutive_failures"),
+            restarts_used=args.get("restarts_used") or 0,
+            max_restarts=args.get("max_restarts")
+            if args.get("max_restarts") is not None else 3,
+            base_backoff_seconds=args.get("base_backoff_seconds") or 5,
+            max_backoff_seconds=args.get("max_backoff_seconds") or 300,
+            failure_threshold=args.get("failure_threshold") or 3)
+
+    def workflow_quota_readiness(self, args):
+        return quota_readiness(args.get("workers") or [])
+
+    def workflow_delivery_receipt(self, args):
+        action = str(args.get("action") or "build").strip().lower()
+        if action == "verify":
+            return verify_delivery_receipt(args.get("receipt") or {})
+        if action != "build":
+            raise ValueError("action must be build or verify")
+        return make_delivery_receipt(
+            str(args.get("mission_id") or ""),
+            str(args.get("producer") or ""),
+            str(args.get("verifier") or ""),
+            str(args.get("verdict") or ""),
+            args.get("evidence_sha256") or [],
+            str(args.get("notes") or ""))
+
+    def workflow_self_update_check(self, args):
+        return self_update_check(
+            str(args.get("current_version") or ""),
+            str(args.get("candidate_version") or ""),
+            str(args.get("expected_sha256") or ""),
+            str(args.get("actual_sha256") or ""),
+            signature_present=bool(args.get("signature_present")),
+            approved=bool(args.get("approved")))
+
     # -- blocker inbox / session resume ----------------------------------
     def workflow_blocker_inbox(self, args: Dict[str, Any]) -> Dict[str, Any]:
         inbox = build_blocker_inbox(self._load_queue())
@@ -1437,6 +1476,38 @@ TOOLS: list[Dict[str, Any]] = [
      "inputSchema": _schema({"pools": {"type": "array",
                                        "items": {"type": "object"}}},
                             ["pools"])},
+    {"name": "workflow_watchdog_decision", "readOnly": True,
+     "description": "Tunnel/service watchdog decision (no side effects): consecutive_failures plus restarts spent returns watch, restart with capped exponential backoff, or escalate to a human when the restart budget is spent. Decision carries a SHA-256 receipt.",
+     "inputSchema": _schema({"consecutive_failures": {"type": "integer"},
+                              "restarts_used": {"type": "integer"},
+                              "max_restarts": {"type": "integer"},
+                              "base_backoff_seconds": {"type": "integer"},
+                              "max_backoff_seconds": {"type": "integer"},
+                              "failure_threshold": {"type": "integer"}},
+                             ["consecutive_failures"])},
+    {"name": "workflow_quota_readiness", "readOnly": True,
+     "description": "Per-worker quota readiness: workers (name, budget, used, reserve) classified ready/degraded/exhausted with who is still assignable. Never suggests rotating accounts or evading limits.",
+     "inputSchema": _schema({"workers": {"type": "array",
+                                          "items": {"type": "object"}}},
+                             ["workers"])},
+    {"name": "workflow_delivery_receipt", "readOnly": True,
+     "description": "Delivery receipt binding mission, producer, verifier (must differ), verdict and evidence SHA-256 hashes under one receipt hash. action=build creates it; action=verify recomputes and detects tampering.",
+     "inputSchema": _schema({"action": _STR, "mission_id": _STR,
+                              "producer": _STR, "verifier": _STR,
+                              "verdict": _STR,
+                              "evidence_sha256": _STR_LIST,
+                              "notes": _STR,
+                              "receipt": {"type": "object"}})},
+    {"name": "workflow_self_update_check", "readOnly": True,
+     "description": "Safe self-update proposal check (never downloads or executes): candidate must be strictly newer, hash-matching and signed to be proposed; may_apply stays false without human approval.",
+     "inputSchema": _schema({"current_version": _STR,
+                              "candidate_version": _STR,
+                              "expected_sha256": _STR,
+                              "actual_sha256": _STR,
+                              "signature_present": {"type": "boolean"},
+                              "approved": {"type": "boolean"}},
+                             ["current_version", "candidate_version",
+                              "expected_sha256", "actual_sha256"])},
 ]
 
 
