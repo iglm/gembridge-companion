@@ -53,3 +53,45 @@ false — nothing here downloads or runs code.
 Desktop UI optimizations and OS-specific file-search IPC
 (Everything/Spotlight style) do not apply to this Linux server-side
 companion; ripgrep already covers fast local search.
+
+## Wired runtime: observation phase (sensor, clock, persistence)
+
+`src/gembridge_companion/ops_runtime.py` wires the pure decisions to
+live companion state, still without an actuator:
+
+- **`workflow_ops_observe`** is the sensor. It reads the live mission
+  queue and flags stalled missions: no update within
+  `stale_after_seconds`, an expired claim lease, an unknown status, or
+  an unparsable/future timestamp (absence of evidence is never
+  health; `done` never stalls by age). The clock is the system clock
+  by default and injectable via `now_iso` for replay, labelled
+  `clock_source: injected`. Naive or unparsable clocks fail closed.
+- **Watchdog dry-run.** Consecutive unhealthy observations are counted
+  from the persisted chain and fed to the pure watchdog decision. The
+  result reports `would_restart` as intent only: `mode: dry-run`,
+  `executed: false`, `systemd_touched: false`. No service is
+  restarted and no service manager is contacted in this phase;
+  wiring a real actuator is a separate human-approved step.
+- **Persistent hash-chained records.** With `persist: true`,
+  observations append to `ops-observations.jsonl` and delivery
+  receipts (`workflow_delivery_receipt` with `persist: true`) append
+  to `delivery-receipts.jsonl`, both under the state directory. Each
+  record carries `seq`, `prev_sha256` and `record_sha256` over
+  canonical JSON, appended under lock with fsync. Reading re-verifies
+  the whole chain; a corrupt or tampered chain raises and is never
+  extended. `action=list` re-verifies every persisted receipt.
+  Invalid receipts are refused before persisting.
+- **Live quota readiness.** `workflow_quota_readiness` without
+  `workers` sums usage per mission from the persisted
+  `quota-ledger.json` against operator budgets (`budgets` map or one
+  `budget_tokens`), reporting `source: quota-ledger`, entry count and
+  data age. Missing ledger, corrupt JSON, usage without a budget,
+  future timestamps, or data older than `max_data_age_seconds` all
+  fail closed instead of classifying stale claims.
+- Runtime state files (`queue.json`, `quota-ledger.json`,
+  `ops-observations.jsonl`, `delivery-receipts.jsonl`, lock files)
+  are git-ignored so live state is never committed by accident.
+
+What remains deliberately unwired: any real restart actuator
+(systemd or otherwise), notifications, credentials, and self-update
+execution. Those need their own explicit human approval.

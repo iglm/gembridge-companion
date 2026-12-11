@@ -69,7 +69,7 @@ class ConvertedTests(unittest.TestCase):
         assert "workflow__workflow_claims_validate" in out["prompt"]
         assert "workflow__workflow_evidence_pack" in out["prompt"]
         assert "Muse 8" in out["prompt"] and "in-verification" in out["prompt"]
-        assert len(TOOLS) == 45
+        assert len(TOOLS) == 46
         c = Companion(state_dir=tmp_path / "s", workspace=tmp_path)
         rendered = c.workflow_prompt_render({"chapter_path": "libros/x/cap.md"})
         assert rendered["tool_names"][0].startswith("workflow__workflow_")

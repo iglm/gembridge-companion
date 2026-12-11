@@ -3,3 +3,9 @@ __pycache__/
 dist/
 build/
 .gembridge-checkpoints/
+# Companion runtime state (never commit live state or receipts)
+queue.json
+quota-ledger.json
+ops-observations.jsonl
+delivery-receipts.jsonl
+.*.lock
