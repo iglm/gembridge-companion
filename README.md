@@ -1,27 +1,34 @@
+<p align="center"><img src="assets/readme-hero.svg" alt="gembridge-companion — Lucas Mateo Tabares Franco" width="100%"></p>
+
+<p align="center">[![License: MIT](https://img.shields.io/badge/license-MIT-16a34a?style=flat-square)](LICENSE) [![CI](https://github.com/iglm/gembridge-companion/actions/workflows/ci.yml/badge.svg)](https://github.com/iglm/gembridge-companion/actions/workflows/ci.yml) [![Python](https://img.shields.io/badge/Python-0f3d24?style=flat-square&logo=python&logoColor=white)](https://github.com/iglm/gembridge-companion) [![Last commit](https://img.shields.io/github/last-commit/iglm/gembridge-companion?style=flat-square&color=f59e0b)](https://github.com/iglm/gembridge-companion/commits) [![Author](https://img.shields.io/badge/author-Lucas%20Mateo%20Tabares%20Franco-7c4a12?style=flat-square)](https://lucasmateo.cloud)</p>
+
+<p align="center"><strong>Español</strong> · <a href="https://lucasmateo.cloud">lucasmateo.cloud</a> · <a href="https://github.com/iglm">Perfil de Lucas Mateo Tabares Franco</a></p>
+
 # gembridge-companion
 
-A standalone **stdio MCP companion server** that adds a workflow-continuity
-layer next to [GemBridge](https://github.com/mingzi206-gh/GemBridge):
-a mission queue with enforced state transitions and mandatory verification
-evidence, a blocker inbox, and context tools (budgeted context selection,
-checkpoint diff/rollback, session resume, CSV profiling), zero-wait
-delegation, a mechanical delivery gate for workspace reports, and
-quota-saving phase profiles, receipts, dossiers and ledgers (v0.5.0,
-41 tools).
+Servidor MCP compañero, independiente y sin dependencias, que añade continuidad de trabajo junto a GemBridge: cola de misiones con transiciones obligatorias, bandeja de bloqueos, compuerta mecánica de entrega y herramientas de contexto que ahorran cuota.
 
-It is an **independent companion, not a fork and not part of GemBridge**.
-GemBridge is the work of [mingzi206-gh](https://github.com/mingzi206-gh);
-this project is not affiliated with, sponsored by, or endorsed by its
-author. You attach this server to GemBridge through its **Local MCP Hub**,
-the same way you would attach any other local stdio MCP server — GemBridge
-itself is not modified.
+## Arquitectura en una mirada
 
-- Zero third-party dependencies (Python 3.11+ standard library only).
-- No secrets are read, stored, or required.
-- State is a small set of JSON files in a directory you choose:
-  `queue.json` (missions), plus `quota-ledger.json`,
-  `verification-ledger.json`, `disposable-sessions.json` and
-  `retrieval-index.json` created as those features are used.
+```mermaid
+flowchart LR
+  A["🤖 Cliente IA"] --> B["🌉 GemBridge · Local MCP Hub"]
+  B --> C["🧩 gembridge-companion"]
+  C --> D["📋 Cola de misiones"]
+  C --> E["🚧 Bloqueos codificados"]
+  C --> F["📄 Reportes + evidencia"]
+  F --> G["🧑‍⚖️ Verificación distinta"]
+  G --> H["✅ Cierre con hash"]
+```
+
+## Qué incluye
+
+| Capa | Qué resuelve |
+|---|---|
+| Misiones | Estados, dependencias, prioridad y leases |
+| Entrega | Reporte en workspace, relectura y compuerta mecánica |
+| Contexto | Presupuesto, checkpoints, reanudación y perfiles |
+| Cuota | Recibos, dossiers y registros para no releer todo |
 
 ## The agent operating system
 
