@@ -14,6 +14,8 @@ _SECRET_PATTERNS = [
     ("openai-style-key", re.compile(r"\bsk-[A-Za-z0-9_-]{16,}\b")),
     ("github-token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b")),
     ("google-api-key", re.compile(r"\bAIza[A-Za-z0-9_-]{20,}\b")),
+    ("google-oauth-client-secret", re.compile(r"\bGOCSPX-[A-Za-z0-9_-]{10,}\b")),
+    ("google-oauth-access-token", re.compile(r"\bya29\.[A-Za-z0-9_-]{10,}\b")),
     ("bearer-token", re.compile(r"\bBearer\s+[A-Za-z0-9._-]{16,}\b")),
     ("private-key-block", re.compile(r"-----BEGIN [A-Z ]*PRIVATE KEY-----")),
     ("colombian-mobile", re.compile(r"(?<!\d)3\d{9}(?!\d)")),

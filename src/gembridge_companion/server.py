@@ -1346,7 +1346,7 @@ TOOLS: list[Dict[str, Any]] = [
      "description": "Flag documents mixing decimal comma and decimal point, a silent dose hazard. Reports, never rewrites.",
      "inputSchema": _schema({"paths": _STR_LIST}, ["paths"])},
     {"name": "workflow_delegate_prepare", "readOnly": False,
-     "description": "Zero-wait delegation: create a mission for a remote worker with acceptance checks, a hard report byte cap and a compact dispatch prompt. The host then stops; a watcher polls status outside any model session, so waiting costs the host zero tokens.",
+     "description": "Zero-wait delegation: create a mission for a remote worker reached through an authorized channel (official API or human-connected MCP client; never a consumer web UI operated by automation) with acceptance checks, a hard report byte cap and a compact dispatch prompt. The host then stops; a watcher polls status outside any model session, so waiting costs the host zero tokens.",
      "inputSchema": _schema({
          "mission_id": _STR, "batch_id": _STR, "title": _STR,
          "objective": _STR, "worker": _STR, "verifier": _STR, "host": _STR,
@@ -1433,7 +1433,7 @@ TOOLS: list[Dict[str, Any]] = [
                              "sensitive": {"type": "boolean"},
                              "failures": {"type": "integer"}}, ["task_kind"])},
     {"name": "workflow_quota_calendar", "readOnly": True,
-     "description": "Quota calendar: given pools (name, remaining_tokens, expires_at, reserve_percent) returns spend order (expiring first), usable vs protected reserve tokens per pool, and which pool to spend first.",
+     "description": "Quota calendar: given pools (name, remaining_tokens, expires_at, reserve_percent) returns spend order (expiring first), usable vs protected reserve tokens per pool, and which pool to spend first. Pools are legitimately separate authorized budgets/projects, never accounts or keys rotated to circumvent a provider limit; on 429 pause or queue.",
      "inputSchema": _schema({"pools": {"type": "array",
                                        "items": {"type": "object"}}},
                             ["pools"])},
