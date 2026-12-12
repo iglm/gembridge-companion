@@ -1,7 +1,10 @@
 """Zero-wait delegation protocol (clean-room, tanda 4).
 
 Idea, implemented from scratch for this companion: a host agent hands a
-heavy job to a remote worker (Gemini Web, Perplexity, another Muse, ...)
+heavy job to a remote worker reached through an authorized channel (an
+official provider API, or an MCP client the human connected; never a
+consumer web UI operated by automation — see
+docs/provider-policy-boundary.md)
 through the mission queue and then *stops thinking about it*. While the
 worker runs, the host spends no model tokens waiting: a deterministic
 watcher (cron, script, human) polls ``workflow_delegate_status``, whose
@@ -111,7 +114,7 @@ ACCEPTANCE CHECKS (all must pass; evidence, not opinion):
 
 HOW TO WORK:
 1. Claim it: {tool_prefix}workflow_mission_transition mission_id={mission_id} batch_id={batch_id} target_status=in-progress.
-2. Do the heavy work in the workspace. Checkpoint before editing. No publishing, sending, spending, deleting or credential work unless the objective says so in writing.
+2. Do the heavy work in the workspace. Checkpoint before editing. No publishing, sending, spending, deleting or credential work unless the objective says so in writing. Use only access the provider authorized for you: no automating or scraping a consumer web UI, no shared sessions/cookies/keys, no rotating accounts or keys to dodge limits, no evading provider filters. On a provider restriction or HTTP 429, stop and report blocked; never switch identity to keep going.
 3. Before reporting, save the FULL report (verdict, evidence, risks, next step) in the workspace at {report_path or "the declared report deliverable path"}; chat-only delivery is rejected by the delivery gate. Then report through {tool_prefix}workflow_delegate_report with mission_id={mission_id}, batch_id={batch_id} and a compact report under {cap} bytes total: outcome (in-verification|blocked), summary (<={MAX_SUMMARY_CHARS} chars), diff[], tests[], risks[], next_step, files_changed[] including the full report path. Headlines only; logs and long evidence stay in workspace files named in files_changed.
 4. If blocked, outcome=blocked plus blocker{{reason, unblocked_by, advances_while_blocked[]}}.
 5. Never call workflow_mission_complete and never mark done. {verifier} reviews cold against the acceptance checks."""

@@ -317,6 +317,11 @@ def quota_calendar(pools: List[Dict[str, Any]],
     """Spend quota that expires first; keep a protected reserve untouched.
 
     pools: [{name, remaining_tokens, expires_at (ISO), reserve_percent?}]
+
+    A pool is a legitimately separate, authorized budget or project —
+    never extra accounts/keys/projects created or rotated to circumvent
+    a provider limit. On 429 or restriction: pause/queue, do not switch
+    identity. See docs/provider-policy-boundary.md.
     """
     if not isinstance(pools, list) or not pools:
         raise ValueError("pools must be a non-empty list")
@@ -357,7 +362,9 @@ def quota_calendar(pools: List[Dict[str, Any]],
             "total_usable_tokens": sum(r["usable_tokens"] for r in rows),
             "total_reserve_tokens": sum(r["reserve_tokens"] for r in rows),
             "rule": "spend the pool that expires first; the reserve is for "
-                    "urgent work only and is never planned spend"}
+                    "urgent work only and is never planned spend; pools "
+                    "are authorized budgets, never identities rotated to "
+                    "circumvent a provider limit"}
 
 
 # ------------------------------------------------------- schemas that learn

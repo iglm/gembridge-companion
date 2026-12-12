@@ -9,3 +9,10 @@ quota-ledger.json
 ops-observations.jsonl
 delivery-receipts.jsonl
 .*.lock
+# Secrets never enter the repo (see docs/provider-policy-boundary.md)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+credentials*.json

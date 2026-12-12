@@ -211,8 +211,9 @@ root, and context selection skips secret-looking filenames (`.env*`,
 
 ### Zero-wait delegation
 
-A host agent hands heavy work to a remote worker (Gemini Web, Perplexity,
-another Muse) with `workflow_delegate_prepare`, pastes the returned
+A host agent hands heavy work to a remote worker reached through an
+authorized channel (an official provider API, or an MCP client the human
+connected) with `workflow_delegate_prepare`, pastes the returned
 dispatch prompt into that worker's chat, and stops. While the worker
 runs, a deterministic watcher (cron/script/human) polls
 `workflow_delegate_status` — a few hundred bytes — and wakes the host
@@ -224,6 +225,11 @@ inside a model session still costs that model a tool call; the
 zero-token property holds when the waiting happens outside the model,
 which is the pattern this protocol is shaped for. Implemented
 clean-room for this companion (MIT, zero dependencies).
+
+Provider boundary: delegation never means automating a consumer web UI,
+sharing sessions/cookies/keys, rotating accounts to dodge limits, or
+evading provider filters. See
+[docs/provider-policy-boundary.md](docs/provider-policy-boundary.md).
 
 ## Delivery protocol: reports live in the workspace
 
