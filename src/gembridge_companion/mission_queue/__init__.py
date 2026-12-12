@@ -184,16 +184,24 @@ class BlockerInfo:
         return asdict(self)
 
     @classmethod
-    def from_dict(cls, data: Dict[str, Any]) -> "BlockerInfo":
+    def from_dict(cls, data: Dict[str, Any], strict: bool = True) -> "BlockerInfo":
         reason = str(data.get("reason", "")).strip()
         unblocked_by = str(data.get("unblocked_by", "")).strip()
         advances = [str(x).strip() for x in data.get("advances_while_blocked", []) if str(x).strip()]
-        if not reason:
-            raise ValueError("El bloqueo requiere 'reason' no vacio.")
-        if not unblocked_by:
-            raise ValueError("El bloqueo requiere 'unblocked_by' (quien desbloquea).")
-        if not advances:
-            raise ValueError("El bloqueo requiere 'advances_while_blocked' (que si avanza).")
+        if strict:
+            if not reason:
+                raise ValueError("El bloqueo requiere 'reason' no vacio.")
+            if not unblocked_by:
+                raise ValueError("El bloqueo requiere 'unblocked_by' (quien desbloquea).")
+            if not advances:
+                raise ValueError("El bloqueo requiere 'advances_while_blocked' (que si avanza).")
+        else:
+            # Tolerant load: a legacy/malformed blocker record must never
+            # poison the whole queue. Missing fields get explicit
+            # placeholders so the defect stays visible, not silent.
+            reason = reason or "[sin reason registrado: bloqueo legacy por corregir]"
+            unblocked_by = unblocked_by or "[sin unblocked_by registrado]"
+            advances = advances or ["[sin advances_while_blocked registrado]"]
         return cls(
             reason=reason,
             unblocked_by=unblocked_by,
@@ -323,7 +331,7 @@ class MissionItem:
             status=status,
             owner=str(data.get("owner", "supervisor")),
             verification_checks=list(data.get("verification_checks", [])),
-            blocker=BlockerInfo.from_dict(blocker_raw) if blocker_raw else None,
+            blocker=BlockerInfo.from_dict(blocker_raw, strict=False) if blocker_raw else None,
             result=StructuredResult.from_dict(result_raw) if result_raw else None,
             reopened_from=data.get("reopened_from"),
             deliverables=[dict(d) for d in data.get("deliverables", [])
