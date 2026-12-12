@@ -1,6 +1,7 @@
 """P1 quota: incremental verification, disposable session, delta reads,
 retrieval index, routing, quota calendar, terse schemas."""
 import hashlib
+from datetime import datetime, timedelta, timezone
 import sys
 import unittest
 from pathlib import Path
@@ -95,11 +96,13 @@ class TestRoutingAndCalendar(unittest.TestCase):
         self.assertEqual(route_phase("judge")["tier"], "expensive")
 
     def test_expiring_first_reserve_protected(self):
+        now = datetime.now(timezone.utc)
         out = quota_calendar([
             {"name": "later", "remaining_tokens": 1000,
-             "expires_at": "2027-01-01T00:00:00Z", "reserve_percent": 20},
+             "expires_at": (now + timedelta(days=30)).isoformat(),
+             "reserve_percent": 20},
             {"name": "soon", "remaining_tokens": 500,
-             "expires_at": "2026-12-11T00:00:00Z"}])
+             "expires_at": (now + timedelta(days=1)).isoformat()}])
         self.assertEqual(out["spend_first"], "soon")
         later = [p for p in out["pools"] if p["name"] == "later"][0]
         self.assertEqual(later["reserve_tokens"], 200)
@@ -107,8 +110,8 @@ class TestRoutingAndCalendar(unittest.TestCase):
 
 
 class TestServerWiring(unittest.TestCase):
-    def test_41_tools_and_terse_schemas_save(self):
-        self.assertEqual(len(TOOLS), 41)
+    def test_46_tools_and_terse_schemas_save(self):
+        self.assertEqual(len(TOOLS), 46)
         import tempfile
         with tempfile.TemporaryDirectory() as tmp:
             server = McpServer(Companion(Path(tmp) / "state", Path(tmp)))

@@ -17,7 +17,9 @@ class V010AccessEtagTests(unittest.TestCase):
         self.assertEqual(mixed, {"workflow_mission_next",
                                  "workflow_quota_invoice",
                                  "workflow_session_disposable",
-                                 "workflow_retrieval_index"})
+                                 "workflow_retrieval_index",
+                                 "workflow_delivery_receipt",
+                                 "workflow_ops_observe"})
 
     def test_mixed_validators_fail_closed(self):
         self.assertEqual(
