@@ -50,6 +50,14 @@ from .p1_tools import (build_index, delta_read, disposable_context,
                        etag_of, line_hashes, query_index, quota_calendar,
                        route_phase, terse_description,
                        verify_incremental)
+from .ops_patterns import (delivery_receipt as make_delivery_receipt,
+                           quota_readiness, self_update_check,
+                           verify_delivery_receipt, watchdog_decision)
+from .ops_runtime import (append_record, list_delivery_receipts,
+                          live_quota_readiness, observe_missions,
+                          parse_clock, persist_delivery_receipt,
+                          read_records, trailing_unhealthy,
+                          watchdog_dry_run)
 
 # English status names exposed over MCP <-> internal state-machine values.
 STATUS_EN_TO_INTERNAL = {
@@ -986,6 +994,145 @@ class Companion:
     def workflow_quota_calendar(self, args):
         return quota_calendar(args.get("pools") or [])
 
+    def workflow_watchdog_decision(self, args):
+        return watchdog_decision(
+            args.get("consecutive_failures"),
+            restarts_used=args.get("restarts_used") or 0,
+            max_restarts=args.get("max_restarts")
+            if args.get("max_restarts") is not None else 3,
+            base_backoff_seconds=args.get("base_backoff_seconds") or 5,
+            max_backoff_seconds=args.get("max_backoff_seconds") or 300,
+            failure_threshold=args.get("failure_threshold") or 3)
+
+    def workflow_quota_readiness(self, args):
+        workers = args.get("workers")
+        if workers:
+            return {**quota_readiness(workers), "source": "caller"}
+        # Live mode: usage summed from the persisted quota ledger.
+        # Corrupt ledger JSON fails closed here (unlike the invoice
+        # reader, which tolerates it for reporting continuity).
+        clock = parse_clock(args.get("now_iso") or None)
+        path = self._quota_path()
+        if not path.is_file():
+            raise ValueError("no quota ledger yet; no live data")
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except ValueError:
+            raise ValueError("quota ledger is corrupt JSON") from None
+        entries = data.get("entries") if isinstance(data, dict) else None
+        if not isinstance(entries, list):
+            raise ValueError("quota ledger has no entries list")
+        budgets = args.get("budgets") or {}
+        if not budgets and args.get("budget_tokens"):
+            budgets = {str(e.get("mission_id")): args["budget_tokens"]
+                       for e in entries if isinstance(e, dict)
+                       and e.get("mission_id")}
+        reserve = args.get("reserve_tokens")
+        return live_quota_readiness(
+            entries, budgets, 0 if reserve is None else reserve,
+            clock["now"],
+            max_data_age_seconds=args.get("max_data_age_seconds"))
+
+    def _receipts_path(self):
+        return self.state_dir / "delivery-receipts.jsonl"
+
+    def _observations_path(self):
+        return self.state_dir / "ops-observations.jsonl"
+
+    def workflow_delivery_receipt(self, args):
+        action = str(args.get("action") or "build").strip().lower()
+        if action == "verify":
+            return verify_delivery_receipt(args.get("receipt") or {})
+        if action == "list":
+            return list_delivery_receipts(
+                self._receipts_path(),
+                str(args.get("mission_id") or ""))
+        if action != "build":
+            raise ValueError("action must be build, verify or list")
+        receipt = make_delivery_receipt(
+            str(args.get("mission_id") or ""),
+            str(args.get("producer") or ""),
+            str(args.get("verifier") or ""),
+            str(args.get("verdict") or ""),
+            args.get("evidence_sha256") or [],
+            str(args.get("notes") or ""))
+        persist = args.get("persist", False)
+        if not isinstance(persist, bool):
+            raise ValueError("persist must be a boolean")
+        if persist:
+            clock = parse_clock(args.get("now_iso") or None)
+            receipt = {**receipt, **persist_delivery_receipt(
+                self._receipts_path(), receipt, clock["now_iso"])}
+        return receipt
+
+    def workflow_ops_observe(self, args):
+        """Observation phase: sensor + stall detection + dry-run watchdog.
+
+        Reads the live queue, classifies stalled missions against the
+        clock (injectable via now_iso for replay), derives consecutive
+        unhealthy observations from the persisted hash chain, and
+        reports what the watchdog would do. It never restarts
+        anything: mode is dry-run, executed is always False, and no
+        service manager is contacted. persist=true appends the
+        observation to ops-observations.jsonl (hash-chained).
+        """
+        persist = args.get("persist", False)
+        if not isinstance(persist, bool):
+            raise ValueError("persist must be a boolean")
+        clock = parse_clock(args.get("now_iso") or None)
+        stale_after = args.get("stale_after_seconds")
+        queue = self._load_queue()
+        missions = [_mission_dict(m)
+                    for batch in queue.batches.values() for m in batch]
+        observation = observe_missions(
+            missions, clock["now"],
+            3600 if stale_after is None else stale_after)
+        prior = trailing_unhealthy(read_records(self._observations_path()))
+        watchdog = watchdog_dry_run(
+            observation["healthy"], prior,
+            restarts_used=args.get("restarts_used") or 0,
+            max_restarts=args.get("max_restarts")
+            if args.get("max_restarts") is not None else 3,
+            base_backoff_seconds=args.get("base_backoff_seconds") or 5,
+            max_backoff_seconds=args.get("max_backoff_seconds") or 300,
+            failure_threshold=args.get("failure_threshold") or 3)
+        result = {
+            "observed_at": clock["now_iso"],
+            "clock_source": clock["clock_source"],
+            "healthy": observation["healthy"],
+            "missions_total": observation["missions_total"],
+            "active": observation["active"],
+            "stalled": observation["stalled"],
+            "stalled_count": observation["stalled_count"],
+            "missions": observation["missions"],
+            "watchdog": watchdog,
+            "persisted": False,
+        }
+        if persist:
+            record = append_record(
+                self._observations_path(), "observation",
+                {"healthy": result["healthy"],
+                 "stalled": result["stalled"],
+                 "stalled_count": result["stalled_count"],
+                 "missions_total": result["missions_total"],
+                 "watchdog_action": watchdog["action"],
+                 "watchdog_mode": "dry-run",
+                 "executed": False},
+                clock["now_iso"])
+            result["persisted"] = True
+            result["observation_seq"] = record["seq"]
+            result["observation_record_sha256"] = record["record_sha256"]
+        return result
+
+    def workflow_self_update_check(self, args):
+        return self_update_check(
+            str(args.get("current_version") or ""),
+            str(args.get("candidate_version") or ""),
+            str(args.get("expected_sha256") or ""),
+            str(args.get("actual_sha256") or ""),
+            signature_present=bool(args.get("signature_present")),
+            approved=bool(args.get("approved")))
+
     # -- blocker inbox / session resume ----------------------------------
     def workflow_blocker_inbox(self, args: Dict[str, Any]) -> Dict[str, Any]:
         inbox = build_blocker_inbox(self._load_queue())
@@ -1437,6 +1584,54 @@ TOOLS: list[Dict[str, Any]] = [
      "inputSchema": _schema({"pools": {"type": "array",
                                        "items": {"type": "object"}}},
                             ["pools"])},
+    {"name": "workflow_watchdog_decision", "readOnly": True,
+     "description": "Tunnel/service watchdog decision (no side effects): consecutive_failures plus restarts spent returns watch, restart with capped exponential backoff, or escalate to a human when the restart budget is spent. Decision carries a SHA-256 receipt.",
+     "inputSchema": _schema({"consecutive_failures": {"type": "integer"},
+                              "restarts_used": {"type": "integer"},
+                              "max_restarts": {"type": "integer"},
+                              "base_backoff_seconds": {"type": "integer"},
+                              "max_backoff_seconds": {"type": "integer"},
+                              "failure_threshold": {"type": "integer"}},
+                             ["consecutive_failures"])},
+    {"name": "workflow_quota_readiness", "readOnly": True,
+     "description": "Per-worker quota readiness classified ready/degraded/exhausted with who is still assignable; never suggests rotating accounts or evading limits. Pass workers (name, budget, used, reserve), or omit them for live mode: usage summed from the persisted quota ledger against budgets {mission_id: budget} (or one budget_tokens for all), failing closed on corrupt, missing-budget or stale data.",
+     "inputSchema": _schema({"workers": {"type": "array",
+                                          "items": {"type": "object"}},
+                             "budgets": {"type": "object"},
+                             "budget_tokens": {"type": "integer"},
+                             "reserve_tokens": {"type": "integer"},
+                             "max_data_age_seconds": {"type": "integer"},
+                             "now_iso": _STR})},
+    {"name": "workflow_delivery_receipt", "readOnly": False,
+     "description": "Delivery receipt binding mission, producer, verifier (must differ), verdict and evidence SHA-256 hashes under one receipt hash. action=build creates it (persist=true appends it to the hash-chained delivery-receipts.jsonl in the state dir); action=verify recomputes and detects tampering; action=list re-verifies the persisted chain.",
+     "inputSchema": _schema({"action": _STR, "mission_id": _STR,
+                              "producer": _STR, "verifier": _STR,
+                              "verdict": _STR,
+                              "evidence_sha256": _STR_LIST,
+                              "notes": _STR,
+                              "persist": {"type": "boolean"},
+                              "now_iso": _STR,
+                              "receipt": {"type": "object"}})},
+    {"name": "workflow_ops_observe", "readOnly": False,
+     "description": "Observation phase sensor: reads the live mission queue, flags stalled missions (no update within stale_after_seconds, expired claim lease, unknown status or bad timestamp) against the clock (now_iso injectable for replay), and runs the watchdog in dry-run only: would_restart reports intent, executed is always false, no service or systemd unit is touched. persist=true appends the observation to the hash-chained ops-observations.jsonl so consecutive unhealthy observations accumulate across calls.",
+     "inputSchema": _schema({"stale_after_seconds": {"type": "integer"},
+                              "persist": {"type": "boolean"},
+                              "now_iso": _STR,
+                              "restarts_used": {"type": "integer"},
+                              "max_restarts": {"type": "integer"},
+                              "base_backoff_seconds": {"type": "integer"},
+                              "max_backoff_seconds": {"type": "integer"},
+                              "failure_threshold": {"type": "integer"}})},
+    {"name": "workflow_self_update_check", "readOnly": True,
+     "description": "Safe self-update proposal check (never downloads or executes): candidate must be strictly newer, hash-matching and signed to be proposed; may_apply stays false without human approval.",
+     "inputSchema": _schema({"current_version": _STR,
+                              "candidate_version": _STR,
+                              "expected_sha256": _STR,
+                              "actual_sha256": _STR,
+                              "signature_present": {"type": "boolean"},
+                              "approved": {"type": "boolean"}},
+                             ["current_version", "candidate_version",
+                              "expected_sha256", "actual_sha256"])},
 ]
 
 
@@ -1448,6 +1643,8 @@ _MIXED_TOOLS = {
     "workflow_quota_invoice",      # record=[] read, record=[...] write
     "workflow_session_disposable", # check read, start/close write
     "workflow_retrieval_index",    # query read, build write
+    "workflow_delivery_receipt",   # build/list/verify read, persist write
+    "workflow_ops_observe",        # observe read, persist write
 }
 for _tool in TOOLS:
     _tool["access"] = ("mixed" if _tool["name"] in _MIXED_TOOLS
@@ -1476,6 +1673,21 @@ def _validate_mixed_access(name: str, arguments: Dict[str, Any]) -> str:
         if action not in ("build", "query"):
             raise ValueError("action must be build or query")
         return "write" if action == "build" else "read"
+    if name == "workflow_delivery_receipt":
+        action = str(arguments.get("action") or "build").strip().lower()
+        if action not in ("build", "verify", "list"):
+            raise ValueError("action must be build, verify or list")
+        persist = arguments.get("persist", False)
+        if not isinstance(persist, bool):
+            raise ValueError("persist must be a boolean")
+        if persist and action != "build":
+            raise ValueError("persist only applies to action=build")
+        return "write" if persist else "read"
+    if name == "workflow_ops_observe":
+        persist = arguments.get("persist", False)
+        if not isinstance(persist, bool):
+            raise ValueError("persist must be a boolean")
+        return "write" if persist else "read"
     raise ValueError(f"no mixed-access validator for {name}")
 
 

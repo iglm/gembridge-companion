@@ -110,8 +110,8 @@ class TestRoutingAndCalendar(unittest.TestCase):
 
 
 class TestServerWiring(unittest.TestCase):
-    def test_41_tools_and_terse_schemas_save(self):
-        self.assertEqual(len(TOOLS), 41)
+    def test_46_tools_and_terse_schemas_save(self):
+        self.assertEqual(len(TOOLS), 46)
         import tempfile
         with tempfile.TemporaryDirectory() as tmp:
             server = McpServer(Companion(Path(tmp) / "state", Path(tmp)))
