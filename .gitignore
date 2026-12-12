@@ -3,3 +3,10 @@ __pycache__/
 dist/
 build/
 .gembridge-checkpoints/
+# Secrets never enter the repo (see docs/provider-policy-boundary.md)
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+credentials*.json

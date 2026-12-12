@@ -1,6 +1,7 @@
 """P1 quota: incremental verification, disposable session, delta reads,
 retrieval index, routing, quota calendar, terse schemas."""
 import hashlib
+from datetime import datetime, timedelta, timezone
 import sys
 import unittest
 from pathlib import Path
@@ -95,11 +96,13 @@ class TestRoutingAndCalendar(unittest.TestCase):
         self.assertEqual(route_phase("judge")["tier"], "expensive")
 
     def test_expiring_first_reserve_protected(self):
+        now = datetime.now(timezone.utc)
         out = quota_calendar([
             {"name": "later", "remaining_tokens": 1000,
-             "expires_at": "2027-01-01T00:00:00Z", "reserve_percent": 20},
+             "expires_at": (now + timedelta(days=30)).isoformat(),
+             "reserve_percent": 20},
             {"name": "soon", "remaining_tokens": 500,
-             "expires_at": "2026-12-11T00:00:00Z"}])
+             "expires_at": (now + timedelta(days=1)).isoformat()}])
         self.assertEqual(out["spend_first"], "soon")
         later = [p for p in out["pools"] if p["name"] == "later"][0]
         self.assertEqual(later["reserve_tokens"], 200)
